@@ -390,7 +390,9 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
       // the whole isn't known.
       const part = item.state === "finished" ? 1 : item.total ? Math.min(1, item.received / item.total) : 0;
       set(r.fill.style, "width", `${(part * 100).toFixed(2)}%`);
-      if (r.pause) set(r.pause, "disabled", item.state !== "running");
+      // Pause only once the file is decided (its path): before that there
+      // is nothing to pause into, and only Cancel applies (ui.md).
+      if (r.pause) set(r.pause, "disabled", item.state !== "running" || item.path == null);
       if (r.resume) set(r.resume, "disabled", item.state !== "paused");
       set(r.cancel, "disabled", !(item.state === "running" || item.state === "paused"));
       if (ol.children[i] !== r.li) ol.insertBefore(r.li, ol.children[i] ?? null);

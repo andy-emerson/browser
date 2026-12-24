@@ -3867,7 +3867,7 @@ Today's kinds:
   `main.md`, "Terminal messages"). It names the asking page's site (its
   origin) and the file, as `viewer::link_display` shows it (a password
   masked, bidi characters as codes), and asks **Open** (`OpenLink`) or
-  **Dismiss** (`DismissLink`); it can't be acknowledged away, nor by
+  **Dismiss** (`Dismiss`); it can't be acknowledged away, nor by
   Acknowledge all, so it is always answered or replaced. Its condition:
   its question is still the asking page's current one
   (`NoticeConditions`' `asks`), so a newer question from the page, its
@@ -3889,7 +3889,8 @@ Today's kinds:
   failed before it started. It names the folder, says where the user
   allows Mako, and gives the one click there: **Open System Settings**
   (`PrivacySettings`) opens Privacy & Security's Files and Folders
-  (`wrapper/macos.md`), or **Dismiss** (`Dismiss`) lets it go. A notice
+  (`wrapper/macos.md`), or **Dismiss** (`Dismiss`, the same answer a
+  link's question has) lets it go. A notice
   with an answer can't be acknowledged, and this one has no condition to
   take it away (whether macOS now allows Mako is known only by looking
   in the folder again), so Dismiss is its way out. It is an event's: the
@@ -3944,9 +3945,8 @@ pub enum NoticeAction {
     KeepSafe,
     UseDefault,
     OpenLink,
-    DismissLink,
-    PrivacySettings,
     Dismiss,
+    PrivacySettings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4046,7 +4046,7 @@ impl NoticeKind {
             NoticeKind::TrustAtLaunch => &[NoticeAction::TrustNow, NoticeAction::Settings],
             NoticeKind::PasswordRefused => &[NoticeAction::Settings],
             NoticeKind::SettingMissing(_) => &[NoticeAction::KeepSafe, NoticeAction::UseDefault],
-            NoticeKind::FileLinkAsk { .. } => &[NoticeAction::OpenLink, NoticeAction::DismissLink],
+            NoticeKind::FileLinkAsk { .. } => &[NoticeAction::OpenLink, NoticeAction::Dismiss],
             NoticeKind::DownloadNotAllowed(_) => &[NoticeAction::PrivacySettings, NoticeAction::Dismiss],
             _ => &[],
         }
@@ -4061,7 +4061,7 @@ impl NoticeKind {
             (NoticeAction::TrustNow, _) => "Trust now".to_string(),
             (NoticeAction::Settings, _) => "Settings".to_string(),
             (NoticeAction::OpenLink, _) => "Open".to_string(),
-            (NoticeAction::DismissLink | NoticeAction::Dismiss, _) => "Dismiss".to_string(),
+            (NoticeAction::Dismiss, _) => "Dismiss".to_string(),
             (NoticeAction::PrivacySettings, _) => "Open System Settings".to_string(),
             (NoticeAction::KeepSafe, Some(m)) => format!("Keep \u{201c}{}\u{201d}", m.safer_label()),
             (NoticeAction::KeepSafe, None) => "Keep untrusted at launch".to_string(),
@@ -6392,6 +6392,9 @@ run, as `DownloadEvent`s:
 
 - `Started`: the engine has begun a download;
 - `Saving`: it decided the file the download is saved to;
+- `Named`: the name the site suggested, for a download that ended before
+  any file was decided (macOS refused Mako the folder): the item shows
+  that name, and no path, since none was ever its file;
 - `Progress`: how many bytes have arrived, and of how many, if the server
   said;
 - `State`: it was paused or runs again (macOS), or it ended: finished,
@@ -6404,6 +6407,7 @@ run, as `DownloadEvent`s:
 pub enum DownloadEvent {
     Started,
     Saving(std::path::PathBuf),
+    Named(String),
     Progress { received: u64, total: Option<u64> },
     State(DownloadState),
     Failed(DownloadFailure),
@@ -6415,7 +6419,9 @@ file, is failed with its reason (`DownloadFailure`), never paused: there
 is nothing to resume, since nothing was written, and Resume would only
 fail again the same way (B134). Each engine says so in its own error,
 read by the wrapper and told apart here, so the tests can give each
-engine's errors without the engine:
+engine's errors without the engine. The reason, "The file couldn't be
+saved in the downloads folder.", is true of every error mapped to it,
+at the start or later:
 
 - WebKit on macOS (`from_webkit`): `NSURLErrorDomain`'s "cannot create
   file" (-3000) and "cannot open file" (-3001), from Foundation's
@@ -6425,7 +6431,22 @@ engine's errors without the engine:
 - WebKitGTK on Linux (`from_webkitgtk`): `WebKitDownloadError`'s
   destination error (`WEBKIT_DOWNLOAD_ERROR_DESTINATION`, 401), which it
   gives when it can't make the file (the `download-unwritable` scenario
-  logs it).
+  logs it), and also when a write fails part way (a full disk; found
+  in review, not run here). WebKitGTK can't resume
+  either (D101), so both are failed, with the reason.
+
+On macOS only the two start errors are mapped: a write that fails part
+way ("cannot write to file", -3003) is left as WebKit ends it, paused
+with Resume where it gave resume data, since freeing space and resuming
+can then work.
+
+`ended_early` is the rule a download WebKit ended early follows, given
+the failure its error maps to (if any) and whether WebKit gave resume
+data: a failure the list says in words ends it failed, with the reason,
+even with resume data; otherwise resume data pauses it (D128); otherwise
+it ends as the engine reports. The macOS wrapper takes its answer
+before anything pauses the download, so a start failure that arrives
+with resume data is never paused.
 
 macOS can also refuse Mako itself the folder: the Downloads, Desktop and
 Documents folders, removable and network volumes, are its privacy
@@ -6455,7 +6476,7 @@ pub enum DownloadFailure {
 impl DownloadFailure {
     pub fn reason(&self) -> String {
         match self {
-            DownloadFailure::Unwritable => "The file couldn't be created in the downloads folder.".to_string(),
+            DownloadFailure::Unwritable => "The file couldn't be saved in the downloads folder.".to_string(),
             DownloadFailure::NotAllowed(folder) => format!("Mako isn't allowed to save to {folder}."),
         }
     }
@@ -6472,6 +6493,21 @@ impl DownloadFailure {
 
     pub fn from_webkitgtk(domain: &str, code: i32) -> Option<DownloadFailure> {
         (domain == "WebKitDownloadError" && code == 401).then_some(DownloadFailure::Unwritable)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EndedEarly {
+    Failed(DownloadFailure),
+    Paused,
+    AsReported,
+}
+
+pub fn ended_early(failure: Option<DownloadFailure>, resumable: bool) -> EndedEarly {
+    match failure {
+        Some(failure) => EndedEarly::Failed(failure),
+        None if resumable => EndedEarly::Paused,
+        None => EndedEarly::AsReported,
     }
 }
 ```
@@ -6502,7 +6538,12 @@ An item of the list: its id (`d` and the wrapper's number), the file's
 name as saved and its whole path (both `None` until the engine has
 decided it), its state, the bytes received, the bytes expected, `None`
 when the server didn't say, and why it failed, in words, for a failure
-the list can say (`DownloadFailure::reason`), `None` otherwise.
+the list can say (`DownloadFailure::reason`), `None` otherwise. The
+Downloads tab offers Pause only for a running download whose file is
+decided (its path set): until then there is nothing to pause and resume
+into (on macOS a download waits there while macOS asks the user about
+its folder, `wrapper/macos.md`), so only Cancel applies, as D121's rule
+greys a button that doesn't apply.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -6549,8 +6590,8 @@ changes the listed download, through `change`: an event for a download the
 list doesn't hold changes nothing, and so does any event after a download's
 end, so an ended download stays as it ended. A path names the item by its last
 part, as the file's name; a path without one (never given by the engine)
-keeps the name unset. A failure with its reason ends it failed, with the
-reason.
+keeps the name unset. A name alone sets the name and leaves the path
+unset. A failure with its reason ends it failed, with the reason.
 
 ```rust
 impl DownloadList {
@@ -6574,6 +6615,7 @@ impl DownloadList {
                 item.name = path.file_name().map(|n| n.to_string_lossy().into_owned());
                 item.path = Some(path.to_string_lossy().into_owned());
             }),
+            DownloadEvent::Named(name) => self.change(&id, |item| item.name = Some(name)),
             DownloadEvent::Progress { received, total } => self.change(&id, |item| {
                 item.received = received;
                 item.total = total;

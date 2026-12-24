@@ -10675,8 +10675,8 @@ fn downloads_are_listed_newest_first_and_stay_as_they_ended() {
 }
 ```
 
-A download the engine fails as it starts, because it can't make the
-file, is failed with its reason in words, from each engine's own error:
+A download the engine fails because it can't make or write the file is
+failed with its reason in words, from each engine's own error:
 WebKit's "cannot create file" and "cannot open file" (`NSURLErrorDomain`
 -3000 and -3001; -3000 is what macOS gave when it refused WebKit the
 Downloads folder, B134) and WebKitGTK's destination error
@@ -10689,6 +10689,45 @@ with the reason, and nothing after changes it. This fails if a cut
 connection is taken for a file that couldn't be made (it would lose its
 Resume), if -3000 is missed (it would show paused, with a Resume that
 can't work), or if the reason doesn't reach the item.
+
+A download WebKit ends early follows one rule (`ended_early`), which
+the macOS wrapper takes before anything can pause the download: a
+failure the list says in words fails it, with the reason, whether or not
+WebKit gave resume data (the -3000 of B134 comes with resume data); with
+no such failure, resume data pauses it; with neither, it ends as the
+engine reports. This fails if resume data is weighed before the failure
+(the -3000 case would be paused again, with a Resume that can't work),
+or a cut connection with resume data stops being paused.
+
+```rust
+#[test]
+fn a_start_failure_with_resume_data_fails_and_is_not_paused() {
+    let start = DownloadFailure::from_webkit("NSURLErrorDomain", -3000);
+    assert_eq!(ended_early(start.clone(), true), EndedEarly::Failed(DownloadFailure::Unwritable));
+    assert_eq!(ended_early(start, false), EndedEarly::Failed(DownloadFailure::Unwritable));
+    let cut = DownloadFailure::from_webkit("NSURLErrorDomain", -1005);
+    assert_eq!(ended_early(cut.clone(), true), EndedEarly::Paused);
+    assert_eq!(ended_early(cut, false), EndedEarly::AsReported);
+}
+```
+
+A download macOS refused its folder never had a file: it is named by
+the site's suggested name alone (`Named`), with no path, so the list
+never claims as its file one that may be another's. This fails if a
+name sets a path, or a name comes after the end.
+
+```rust
+#[test]
+fn a_download_with_no_file_is_named_without_a_path() {
+    let mut list = DownloadList::default();
+    list.apply(1, DownloadEvent::Started);
+    assert!(list.apply(1, DownloadEvent::Named("report.pdf".into())));
+    assert!(list.apply(1, DownloadEvent::Failed(DownloadFailure::NotAllowed("Downloads".into()))));
+    assert!(!list.apply(1, DownloadEvent::Named("other.pdf".into())), "nothing after the end");
+    let item = &list.state(true).items[0];
+    assert_eq!((item.name.as_deref(), item.path.as_deref()), (Some("report.pdf"), None));
+}
+```
 
 ```rust
 #[test]
@@ -10705,14 +10744,14 @@ fn a_file_the_engine_cant_make_fails_with_its_reason() {
         assert_eq!(DownloadFailure::from_webkitgtk("WebKitDownloadError", code), None, "{code}");
     }
     assert_eq!(DownloadFailure::from_webkitgtk("g-io-error-quark", 401), None);
-    assert_eq!(DownloadFailure::Unwritable.reason(), "The file couldn't be created in the downloads folder.");
+    assert_eq!(DownloadFailure::Unwritable.reason(), "The file couldn't be saved in the downloads folder.");
 
     let mut list = DownloadList::default();
     list.apply(1, DownloadEvent::Started);
     assert!(list.apply(1, DownloadEvent::Failed(DownloadFailure::Unwritable)));
     assert!(!list.apply(1, DownloadEvent::State(DownloadState::Paused)), "stays failed");
     let item = &list.state(true).items[0];
-    assert_eq!((item.state, item.reason.as_deref()), (DownloadState::Failed, Some("The file couldn't be created in the downloads folder.")));
+    assert_eq!((item.state, item.reason.as_deref()), (DownloadState::Failed, Some("The file couldn't be saved in the downloads folder.")));
     list.apply(2, DownloadEvent::Started);
     list.apply(2, DownloadEvent::State(DownloadState::Failed));
     assert_eq!(list.state(true).items[0].reason, None, "a failure the engine gave no reason for has none");
@@ -16178,7 +16217,7 @@ fn a_file_link_question_is_a_notice_with_open_and_dismiss_while_it_is_current() 
         site: "https://x.test".into(),
         shown: "file:///tmp/a.html".into(),
     };
-    assert_eq!(kind.actions(), &[NoticeAction::OpenLink, NoticeAction::DismissLink]);
+    assert_eq!(kind.actions(), &[NoticeAction::OpenLink, NoticeAction::Dismiss]);
     assert_eq!(kind.label(NoticeAction::OpenLink), "Open");
     assert!(!kind.acknowledge_only());
     assert_eq!(kind.detail(), "https://x.test links to file:///tmp/a.html. Open it?");
@@ -16190,7 +16229,7 @@ fn a_file_link_question_is_a_notice_with_open_and_dismiss_while_it_is_current() 
     let id = notices.add(kind, "12:00".into()).unwrap();
     assert_eq!(notices.acknowledge_all(), 0);
     assert!(!notices.acknowledge(id));
-    assert_eq!(notices.act(id, NoticeAction::DismissLink), Some(NoticeAction::DismissLink));
+    assert_eq!(notices.act(id, NoticeAction::Dismiss), Some(NoticeAction::Dismiss));
 }
 ```
 

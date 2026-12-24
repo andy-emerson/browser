@@ -3656,15 +3656,17 @@ from the download's own signals:
 - `failed`: it ended early: cancelled if the user cancelled it (`cancel`,
   below), and failed otherwise, with its reason when WebKitGTK's error is
   one the list says in words (`ui::DownloadFailure::from_webkitgtk`: the
-  file couldn't be made, `WEBKIT_DOWNLOAD_ERROR_DESTINATION`). Such a
-  download never had its file made, so `created-destination` never came:
-  the file it was to be is reported from the download's destination
+  file couldn't be made or written, `WEBKIT_DOWNLOAD_ERROR_DESTINATION`).
+  One that failed as it started never had its file made, so
+  `created-destination` never came: the file it was to be is reported
+  from the download's destination
   (`destination`, what wry set), so the list names what failed rather
   than showing it starting. wry 0.57.1 sets it as a plain path, where
   WebKitGTK documents a `file:` URI, so either is read (the
   `download-unwritable` scenario saw the path). In a test-hooks build each failure's
-  error is logged (`download-failed`: its domain, code and message), for
-  the `download-unwritable` scenario.
+  error is logged (`download-failed`: its domain, its code when the
+  domain is WebKitDownloadError's, the only one read here, and its
+  message), for the `download-unwritable` scenario.
 - `finished`: it ended, after `failed` if it failed. It is finished only if
   it didn't fail and all the bytes the response promised arrived: WebKitGTK
   reports a download whose connection was cut as finished, and such a
@@ -3713,12 +3715,12 @@ impl Downloads {
         download.connect_failed(move |d, error| {
             failing.set(true);
             let domain = error.domain().as_str().to_string();
-            let code = unsafe { (*ToGlibPtr::<*const glib::ffi::GError>::to_glib_none(error).0).code };
+            let code = error.kind::<webkit2gtk::DownloadError>().map(glib::translate::IntoGlib::into_glib);
             crate::testlog::event!("download-failed", { "id": id, "domain": domain, "code": code, "message": error.message() });
             if asked.borrow_mut().remove(&id) {
                 return report(id, DownloadEvent::State(DownloadState::Cancelled));
             }
-            let Some(failure) = DownloadFailure::from_webkitgtk(&domain, code) else {
+            let Some(failure) = code.and_then(|code| DownloadFailure::from_webkitgtk(&domain, code)) else {
                 return report(id, DownloadEvent::State(DownloadState::Failed));
             };
             if !placed.get() {

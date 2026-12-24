@@ -1894,8 +1894,9 @@ impl Browser {
                     // macOS's own place for allowing Mako a folder; only macOS
                     // posts the notice that offers it (B134).
                     ui::NoticeAction::PrivacySettings => wrapper::open_files_and_folders_settings(),
-                    ui::NoticeAction::Dismiss => {}
-                    ui::NoticeAction::OpenLink | ui::NoticeAction::DismissLink => {
+                    // Dismiss answers a link's question, or only lets a
+                    // notice go (a download macOS didn't allow).
+                    ui::NoticeAction::OpenLink | ui::NoticeAction::Dismiss => {
                         let Some(ui::NoticeKind::FileLinkAsk { page, seq, .. }) = kind else { return };
                         self.file_link_answered(&page, seq, action == ui::NoticeAction::OpenLink);
                     }

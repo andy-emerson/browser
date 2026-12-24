@@ -3212,7 +3212,7 @@ def scenario_page_file_links():
         # 1. Untrusted: Dismiss, then Open.
         t = seen["t1"] = click_page(wid, "first click")
         a, n = seen["a1"], seen["n1"] = asked(t, "the first click")
-        if not (a and n and act(st, n, "dismiss-link", "first")):
+        if not (a and n and act(st, n, "dismiss", "first")):
             return
         seen["dismissed1"] = logged(lambda e: e["event"] == "page-file-link-dismissed" and e["t"] >= t, "dismissed", after=t)
         watch_on(t, 1.5)  # the subject: nothing opens
@@ -3227,7 +3227,7 @@ def scenario_page_file_links():
             return
         t = seen["t3"] = click_page(wid, "third click")
         a, n = seen["a3"], seen["n3"] = asked(t, "the third click")
-        if not (a and n and act(st, n, "dismiss-link", "third")):
+        if not (a and n and act(st, n, "dismiss", "third")):
             return
         # 3. Trusted: Open keeps the file (for the site); the same file
         # opens unasked, a different file from the site asks.
@@ -3252,7 +3252,7 @@ def scenario_page_file_links():
             return
         t = seen["t5b"] = click_page(wid, "trusted, a different file from the site")
         a, n = seen["a5b"], seen["n5b"] = asked(t, "the different file")
-        if not (a and n and act(st, n, "dismiss-link", "the different file")):
+        if not (a and n and act(st, n, "dismiss", "the different file")):
             return
         # 4. Untrusted again: the kept file's link asks.
         if not flip(st, False):
@@ -3261,7 +3261,7 @@ def scenario_page_file_links():
             return
         t = seen["t6"] = click_page(wid, "untrusted again, the kept file")
         a, n = seen["a6"], seen["n6"] = asked(t, "after the flip")
-        if not (a and n and act(st, n, "dismiss-link", "after the flip")):
+        if not (a and n and act(st, n, "dismiss", "after the flip")):
             return
         # 5. Trusted once more: forgotten, so it asks.
         if not (flip(st, True) and to_link_page(st, "pf3")):
@@ -3269,7 +3269,7 @@ def scenario_page_file_links():
         t = seen["t7"] = click_page(wid, "trusted again, the forgotten file")
         a, n = seen["a7"], seen["n7"] = asked(t, "trusted again")
         if a and n:
-            act(st, n, "dismiss-link", "trusted again")
+            act(st, n, "dismiss", "trusted again")
 
     log = steps_run(link("pf1"), drive)
     ev = events(log) if log else []
@@ -3432,8 +3432,8 @@ def scenario_page_file_links_more():
                              and i[f"notice-line-{nid}"]["rect"][2] < 400)
         click_item(wid, line.get(f"notice-line-{nid}"))
         seen["shown1"] = notices_until(st, "pfm buttons", lambda i: visible(i, f"notice-act-{nid}-open-link")
-                                       and visible(i, f"notice-act-{nid}-dismiss-link"))
-        seen["dismissed1"], _ = press_button(st, wid, nid, "dismiss-link", "page-file-link-dismissed", t, "Dismiss")
+                                       and visible(i, f"notice-act-{nid}-dismiss"))
+        seen["dismissed1"], _ = press_button(st, wid, nid, "dismiss", "page-file-link-dismissed", t, "Dismiss")
         if not seen["dismissed1"]:
             return
         t = seen["dismissed1"]["t"]
@@ -3654,7 +3654,7 @@ def scenario_page_file_links_cases():
         n = logged(lambda e: e["event"] == "notice-added" and e["detail"]["kind"] == "file-link-ask" and e["t"] >= t,
                    "the notice", after=t)
         if n:
-            st.send("notices", {"type": "act", "id": n["detail"]["id"], "action": "dismiss-link"})
+            st.send("notices", {"type": "act", "id": n["detail"]["id"], "action": "dismiss"})
         return n
 
     def drive(st):
@@ -4068,7 +4068,7 @@ def scenario_page_file_links_modifiers():
         n = a and logged(lambda e: e["event"] == "notice-added" and e["detail"]["kind"] == "file-link-ask"
                          and e["t"] >= t, f"{what}'s notice", after=t)
         if n:
-            st.send("notices", {"type": "act", "id": n["detail"]["id"], "action": "dismiss-link"})
+            st.send("notices", {"type": "act", "id": n["detail"]["id"], "action": "dismiss"})
         return a
 
     def drive(st):
@@ -22117,9 +22117,13 @@ def scenario_logind_wake():
 #                   total     bytes expected, or null if the server didn't say
 #                   reason    why it failed, in words, for a failure the
 #                             list can say (ui.md, DownloadFailure), else null
-#   download-failed {id, domain, code, message}
-#            WebKitGTK's error for a download that ended early (Linux,
-#            wrapper/linux.md), before the list is told.
+#   download-failed {id, domain, code, ...}
+#            the engine's error for a download that ended early, before
+#            the list is told. id is the download's number (the list's id
+#            without its "d"). Linux (wrapper/linux.md): {id, domain,
+#            code, message}, code null outside WebKitDownloadError. macOS
+#            (wrapper/macos.md, the manual check): {id, domain, code,
+#            resume-data}, id null for a download no longer followed.
 #   bar-rects {label, items}
 #            logged in answer to the step ["bar-rects", label]: pane-rects'
 #            script (main.md, "Live steps") run in the bar's view, so items
@@ -22852,10 +22856,13 @@ def scenario_download_unwritable():
     (XDG, $HOME/Fetched) is made immutable (chattr +i, which holds for root
     too, as old-data-folder makes its folder), so WebKitGTK can't create
     the file. The download is listed failed, naming the file it was to be,
-    with the reason "The file couldn't be created in the downloads
-    folder."; it is never shown paused, and the Downloads tab, opened by
-    real clicks, says "Failed:" and the reason on its row, with no Resume
-    (Linux has none, D101) and Cancel greyed. WebKitGTK's error is its
+    with the reason "The file couldn't be saved in the downloads
+    folder."; the Downloads tab, opened by real clicks, says "Failed:"
+    and the reason on its row, with Cancel greyed. That it is never
+    shown paused and has no Resume holds by construction on Linux, which
+    has neither (D101, CAN_PAUSE false): those checks are kept, labelled
+    so, and pin nothing; the macOS rule is ui.tests.md's
+    a_start_failure_with_resume_data_fails_and_is_not_paused. WebKitGTK's error is its
     destination error (WebKitDownloadError, 401), the one the list
     says in words (ui.md, DownloadFailure::from_webkitgtk). Nothing is
     written in the folder. Then, the folder writable again, a download in
@@ -22864,7 +22871,7 @@ def scenario_download_unwritable():
     DL_SEEN.clear()
     home, folder = downloads_home()
     label = "download-unwritable"
-    reason = "The file couldn't be created in the downloads folder."
+    reason = "The file couldn't be saved in the downloads folder."
     stuck = subprocess.run(["chattr", "+i", str(folder)], capture_output=True, text=True)
     check(f"{label}: control: the Downloads folder can be made immutable", stuck.returncode == 0, stuck.stderr)
     if stuck.returncode != 0:
@@ -22901,7 +22908,8 @@ def scenario_download_unwritable():
     check(f"{label}: ... naming the file it was to be, in the folder",
           item.get("name") == "nowhere.txt" and item.get("path") and Path(item["path"]) == folder / "nowhere.txt", item)
     states = [i.get("state") for d in dl_states(ev) for i in dl_items(d) if i.get("id") == did]
-    check(f"{label}: it is never shown paused (no Resume), nor finished", did is not None and states
+    check(f"{label}: it is never shown finished (and never paused: vacuous on Linux, which can't pause)",
+          did is not None and states
           and "paused" not in states and "finished" not in states, states)
     failed = [e["detail"] for e in ev if e["event"] == "download-failed"]
     check(f"{label}: WebKitGTK's error is its destination error (WebKitDownloadError, 401)",
@@ -22913,7 +22921,7 @@ def scenario_download_unwritable():
           out.get("opened"))
     check(f"{label}: its row says Failed and the reason", status.get("visible") is True
           and status.get("text") == f"Failed: {reason}", status)
-    check(f"{label}: its row has no Resume, and Cancel greyed",
+    check(f"{label}: its row has Cancel greyed (and no Resume: vacuous on Linux, which has none)",
           f"resume-{did}" not in row and (row.get(f"cancel-{did}") or {}).get("disabled") is True,
           {k: v.get("disabled") for k, v in row.items() if str(k).endswith(f"-{did}")})
     check(f"{label}: nothing was written in the folder", not any(folder.iterdir())
