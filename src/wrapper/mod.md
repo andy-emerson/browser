@@ -2216,14 +2216,21 @@ written through (D292): the link is followed to the file it names
 (`through_links`), and that file is replaced, so the link goes on
 working and leads to the new text.
 
-The new file is given the permission bits of the file it replaces, if
-any, as a text editor's save keeps them, or else the original's
-(`original`: none for a new document, and a link-made page whose name
-leads elsewhere is not looked at), so a private note (0600) stays
-private. Those bits are set exactly (`kept`), not narrowed by the
-process's mask, so a 0664 file saved under a 022 mask stays 0664, and a
-save over the opened file keeps that file's own bits. Only a file with
-neither is made as any new file is (0666, narrowed by the mask).
+The new file's permission bits (`Bits`) depend on whether it replaces
+a file:
+
+- **Replacing a file** (the opened one included): it keeps that file's
+  own bits, set exactly, not narrowed by the process's mask, as a text
+  editor's save keeps them: a 0664 file saved under a 022 mask stays
+  0664.
+- **A new name**: it is made as any new file is, at most 0666 narrowed
+  by the mask, and no more than the original's bits allow (`original`:
+  none for a new document, and a link-made page whose name leads
+  elsewhere is not looked at), so a private note (0600) saved to a new
+  name stays private. The original's bits only ever narrow: a 0777 or
+  0666 original (a USB stick's, a network share's, `/tmp`'s) gives a new
+  file no execute bits and no write for others beyond what the mask
+  allows.
 
 The save is a new file renamed over the old one (`write_replacing`),
 and that has limits, known and kept:
@@ -2233,6 +2240,10 @@ and that has limits, known and kept:
 - **Owner and the rest.** Only the permission bits are carried over. The
   new file's owner and group are the browser's, and the old file's
   access control lists and extended attributes are not copied.
+- **Others' edits.** The file is written from the text Mako holds (the
+  page's edits, or the file as read for this save): changes another
+  program made to the chosen file since Mako read it are overwritten
+  without a word (B136).
 - **The folder decides.** Replacing needs write permission on the
   folder, not on the file: a writable file in a read-only folder fails
   ("Permission denied", said in the bar), and a read-only file (0444) in
@@ -2255,9 +2266,12 @@ fn save_to(path: &Path, text: SaveText, reach: &viewer::markdown::Reach) -> Resu
         SaveText::File => file_text(reach)?,
     };
     let target = through_links(path)?;
-    let kept = std::fs::metadata(&target).ok().or_else(|| original(reach).and_then(|file| std::fs::metadata(file).ok()));
-    let kept = kept.map(|m| m.permissions().mode() & 0o777);
-    write_replacing(&target, kept, |file| {
+    let bits_of = |p: &Path| std::fs::metadata(p).ok().map(|m| m.permissions().mode() & 0o777);
+    let bits = match bits_of(&target) {
+        Some(own) => Bits::Exact(own),
+        None => Bits::New(original(reach).and_then(bits_of).map_or(0o666, |o| o & 0o666)),
+    };
+    write_replacing(&target, bits, |file| {
         use std::io::Write as _;
         #[cfg(feature = "test-hooks")]
         if failure.as_deref() == Some("write") {
@@ -2316,9 +2330,9 @@ fn file_text(reach: &viewer::markdown::Reach) -> Result<Vec<u8>, String> {
 full disk, a quota, a failed sync) leaves the file chosen as it was, or
 absent, never half written. Its `path` is the file to replace (a link
 chosen, already followed). The bytes are written (`write`) to a hidden
-file of its own in that file's folder (`part_file`, made new: with the
-`kept` bits set exactly on the open file, or else as a new file, 0666
-narrowed by the mask) and synced, and only then renamed over that
+file of its own in that file's folder (`part_file`, made new: with
+`Bits::Exact` set exactly on the open file, or else as a new file of
+`Bits::New`, which the mask narrows) and synced, and only then renamed over that
 name, which replaces whatever is there: the panel has already asked
 whether to replace it. On any error the hidden file is deleted (`Part`,
 on its drop, a panic's too). A browser ended in the middle of the write
@@ -2326,10 +2340,16 @@ leaves the hidden file, never a part of the text under the chosen name.
 It returns the bytes written.
 
 ```rust
-fn write_replacing(path: &Path, kept: Option<u32>, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> Result<u64, String> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Bits {
+    Exact(u32),
+    New(u32),
+}
+
+fn write_replacing(path: &Path, bits: Bits, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> Result<u64, String> {
     let text = |e: std::io::Error| e.to_string();
     let folder = path.parent().filter(|f| !f.as_os_str().is_empty()).ok_or_else(|| "The file chosen has no folder.".to_string())?;
-    let (mut file, mut part) = part_file(folder, kept).map_err(text)?;
+    let (mut file, mut part) = part_file(folder, bits).map_err(text)?;
     write(&mut file).and_then(|()| file.sync_all()).map_err(text)?;
     let bytes = file.metadata().map_err(text)?.len();
     drop(file);
@@ -2349,16 +2369,17 @@ impl Drop for Part {
     }
 }
 
-fn part_file(folder: &Path, kept: Option<u32>) -> std::io::Result<(std::fs::File, Part)> {
+fn part_file(folder: &Path, bits: Bits) -> std::io::Result<(std::fs::File, Part)> {
     use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     loop {
         let k = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = folder.join(format!(".mako-save-{}-{k}", std::process::id()));
-        match std::fs::OpenOptions::new().write(true).create_new(true).mode(kept.unwrap_or(0o666)).open(&path) {
+        let (Bits::Exact(mode) | Bits::New(mode)) = bits;
+        match std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&path) {
             Ok(file) => {
                 let part = Part(Some(path));
-                if let Some(mode) = kept {
+                if let Bits::Exact(mode) = bits {
                     file.set_permissions(std::fs::Permissions::from_mode(mode))?;
                 }
                 return Ok((file, part));
@@ -2642,7 +2663,12 @@ through the `dirs` crate (the XDG setting on Linux) and names the file in,
 numbering it if the name is taken, unless the user chose another in the
 settings (D180's Downloads folder; `set_downloads_folder`, below). Each
 platform's download hook calls `in_downloads_folder` with the path wry
-chose, which makes sure of three things wry doesn't:
+chose, which makes sure of three things wry doesn't. On macOS it is
+also given the folder Mako's own process has just checked it may write
+in (`checked`; `wrapper/macos.md`, "The folder's permission"), which is
+then the folder while it is there, in place of the Settings choice read
+afresh, so a Settings change during that check can't have one folder
+checked and another written; Linux checks none and gives `None`.
 
 - **The folder is the user's choice** while there is one and it is
   there: the download goes to the chosen folder, with wry's name,
@@ -2678,10 +2704,10 @@ all this for wry's folder and the Downloads folder as given, so the
 tests can give their own.
 
 ```rust
-pub fn in_downloads_folder(path: &mut PathBuf) -> bool {
+pub fn in_downloads_folder(path: &mut PathBuf, checked: Option<&Path>) -> bool {
     let set = dirs::download_dir();
     let wry_folder = set.clone().or_else(|| std::env::current_dir().ok());
-    let chosen = CHOSEN_DOWNLOADS.with(|c| c.borrow().clone()).filter(|d| d.is_dir());
+    let chosen = checked.map(Path::to_path_buf).or_else(|| CHOSEN_DOWNLOADS.with(|c| c.borrow().clone())).filter(|d| d.is_dir());
     let Some(folder) = chosen.or_else(|| set.filter(|d| d.is_dir())).or_else(home_downloads) else { return false };
     placed(path, wry_folder.as_deref(), &folder)
 }

@@ -385,7 +385,10 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
       // A failure the engine gave a reason for says it (`DownloadFailure`),
       // as text: the reason is Rust's own sentence.
       const ended = item.state === "failed" && item.reason ? `Failed: ${item.reason}` : STATES[item.state];
-      set(r.status, "textContent", ended ?? (item.state === "paused" ? `Paused, ${got}` : got));
+      // A download whose folder macOS is asking about says it waits, since
+      // the question may be out of sight (ui.md, `waiting`).
+      const waits = item.state === "running" && item.waiting ? `Waiting for macOS's permission to save to ${item.waiting}…` : null;
+      set(r.status, "textContent", ended ?? waits ?? (item.state === "paused" ? `Paused, ${got}` : got));
       // How much has arrived of the whole; full once finished; empty while
       // the whole isn't known.
       const part = item.state === "finished" ? 1 : item.total ? Math.min(1, item.received / item.total) : 0;

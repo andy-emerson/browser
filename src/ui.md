@@ -6412,10 +6412,12 @@ run, as `DownloadEvent`s:
 
 - `Started`: the engine has begun a download;
 - `Saving`: it decided the file the download is saved to;
-- `Named`: the name the site suggested, for a download whose file isn't
-  decided yet (on macOS, while its folder is asked about): the item shows
-  that name, and no path, since none is its file yet, and none ever is
-  if it ends so;
+- `Asking`: the download's file isn't decided because macOS is asking
+  the user about the folder it goes to: the item shows the name the site
+  suggested, no path (none is its file yet, and none ever is if it ends
+  so), and the folder it waits on (`waiting`), so the row says it waits
+  rather than looking stalled; deciding the file (`Saving`) or the
+  download's end ends the wait;
 - `Progress`: how many bytes have arrived, and of how many, if the server
   said;
 - `State`: it was paused or runs again (macOS), or it ended: finished,
@@ -6428,7 +6430,7 @@ run, as `DownloadEvent`s:
 pub enum DownloadEvent {
     Started,
     Saving(std::path::PathBuf),
-    Named(String),
+    Asking { name: String, folder: String },
     Progress { received: u64, total: Option<u64> },
     State(DownloadState),
     Failed(DownloadFailure),
@@ -6448,7 +6450,8 @@ at the start or later:
   file" (-3000) and "cannot open file" (-3001), from Foundation's
   `NSURLError.h`. -3000 is what macOS gave when it refused WebKit the
   Downloads folder (B134, seen on a Mac on 2026-12-24); WebKit gives
-  resume data with it all the same, which made it paused before.
+  resume data with it all the same, and the rule below keeps that from
+  pausing it.
 - WebKitGTK on Linux (`from_webkitgtk`): `WebKitDownloadError`'s
   destination error (`WEBKIT_DOWNLOAD_ERROR_DESTINATION`, 401), which it
   gives when it can't make the file (the `download-unwritable` scenario
@@ -6576,7 +6579,10 @@ An item of the list: its id (`d` and the wrapper's number), the file's
 name as saved and its whole path (both `None` until the engine has
 decided it), its state, the bytes received, the bytes expected, `None`
 when the server didn't say, and why it failed, in words, for a failure
-the list can say (`DownloadFailure::reason`), `None` otherwise. The
+the list can say (`DownloadFailure::reason`), `None` otherwise, and the
+folder macOS is asking the user about for it (`waiting`, by its name),
+while it waits on that, `None` otherwise: the row then says "Waiting for
+macOS's permission to save to Downloads…" in place of its bytes. The
 Downloads tab offers Pause only for a running download whose file is
 decided (its path set): until then there is nothing to pause and resume
 into (on macOS a download waits there while macOS asks the user about
@@ -6593,6 +6599,7 @@ pub struct DownloadItem {
     pub received: u64,
     pub total: Option<u64>,
     pub reason: Option<String>,
+    pub waiting: Option<String>,
 }
 ```
 
@@ -6645,6 +6652,7 @@ impl DownloadList {
                     received: 0,
                     total: None,
                     reason: None,
+                    waiting: None,
                 };
                 self.items.insert(0, item);
                 true
@@ -6652,15 +6660,25 @@ impl DownloadList {
             DownloadEvent::Saving(path) => self.change(&id, |item| {
                 item.name = path.file_name().map(|n| n.to_string_lossy().into_owned());
                 item.path = Some(path.to_string_lossy().into_owned());
+                item.waiting = None;
             }),
-            DownloadEvent::Named(name) => self.change(&id, |item| item.name = Some(name)),
+            DownloadEvent::Asking { name, folder } => self.change(&id, |item| {
+                item.name = Some(name);
+                item.waiting = Some(folder);
+            }),
             DownloadEvent::Progress { received, total } => self.change(&id, |item| {
                 item.received = received;
                 item.total = total;
             }),
-            DownloadEvent::State(state) => self.change(&id, |item| item.state = state),
+            DownloadEvent::State(state) => self.change(&id, |item| {
+                item.state = state;
+                if state.ended() {
+                    item.waiting = None;
+                }
+            }),
             DownloadEvent::Failed(failure) => self.change(&id, |item| {
                 item.state = DownloadState::Failed;
+                item.waiting = None;
                 item.reason = Some(failure.reason());
             }),
         }

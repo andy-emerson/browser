@@ -3586,7 +3586,7 @@ is put back in it as `download` (D123).
 
 ```rust
 pub fn download_hooks<'a>(builder: WebViewBuilder<'a>, _downloads: &Downloads) -> WebViewBuilder<'a> {
-    builder.with_download_started_handler(|_url, path: &mut PathBuf| super::in_downloads_folder(path))
+    builder.with_download_started_handler(|_url, path: &mut PathBuf| super::in_downloads_folder(path, None))
 }
 ```
 

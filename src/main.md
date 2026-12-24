@@ -6837,13 +6837,18 @@ failed one changes nothing. A save over the file the page opened is no
 different. Texts are shared by key (`DocKey`: the page's address, and
 whether a link made it; D236), so the pages that share the saved text,
 those of the same address and the same judgement, are marked saved with
-it and go on showing it, now the file's. A known limit: a page that
-reached the same file another way, by another address (a symbolic link's
-path and the real path) or made from a link where the saved page was
-named (or the other way round), has a text of its own and is not told.
-If it is being edited, it keeps its own text and its own unsaved state,
-and its own Save As would replace the file again; if it isn't, it shows
-the file as it is at its next render. A Save As the question about
+it and go on showing it, now the file's. A known limit: any other page
+whose file the save wrote is not told. That is a page that reached the
+same file another way, by another address (a symbolic link's path and
+the real path) or made from a link where the saved page was named (or
+the other way round), and a page of a different file the save replaced
+(a new document, or another file's page, saved over `b.md` while `b.md`
+is open in a page of its own). If such a page is being edited, it keeps
+its old text and its own unsaved state, and its own next save writes
+that text over the one just saved; if it isn't, it shows the file as it
+is at its next render. Nor is anything said of changes another program
+made to the chosen file since Mako read it: the save overwrites them
+(B136; `wrapper/mod.md`, `save_to`). A Save As the question about
 unsaved edits asked for is followed there too, through the panel
 (`Choosing`) and the write (`Writing`), by the page, the step and the
 view's generation it was asked over (`Follows`), not by the view.

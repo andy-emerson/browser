@@ -10744,7 +10744,7 @@ fn a_download_ended_while_its_folder_was_asked_about_says_so() {
 
     let mut list = DownloadList::default();
     list.apply(1, DownloadEvent::Started);
-    list.apply(1, DownloadEvent::Named("report.pdf".into()));
+    list.apply(1, DownloadEvent::Asking { name: "report.pdf".into(), folder: "Downloads".into() });
     assert!(list.apply(1, DownloadEvent::Failed(DownloadFailure::Unanswered("Downloads".into()))));
     assert!(!list.apply(1, DownloadEvent::Failed(DownloadFailure::NotAllowed("Downloads".into()))), "a late answer changes nothing");
     let item = &list.state(true).items[0];
@@ -10760,21 +10760,38 @@ fn a_download_ended_while_its_folder_was_asked_about_says_so() {
 }
 ```
 
-A download macOS refused its folder never had a file: it is named by
-the site's suggested name alone (`Named`), with no path, so the list
-never claims as its file one that may be another's. This fails if a
-name sets a path, or a name comes after the end.
+A download waiting while macOS asks about its folder has no file yet:
+it is named by the site's suggested name alone (`Asking`), with no path,
+so the list never claims as its file one that may be another's, and
+it says which folder it waits on. Deciding its file ends the wait, and
+so does its end, refused or otherwise. This fails if a name sets a path,
+the wait outlives the file being decided or the download's end, or an
+event after the end changes it.
 
 ```rust
 #[test]
 fn a_download_with_no_file_is_named_without_a_path() {
+    use std::path::PathBuf;
+    let asking = |name: &str| DownloadEvent::Asking { name: name.into(), folder: "Downloads".into() };
     let mut list = DownloadList::default();
     list.apply(1, DownloadEvent::Started);
-    assert!(list.apply(1, DownloadEvent::Named("report.pdf".into())));
-    assert!(list.apply(1, DownloadEvent::Failed(DownloadFailure::NotAllowed("Downloads".into()))));
-    assert!(!list.apply(1, DownloadEvent::Named("other.pdf".into())), "nothing after the end");
+    assert!(list.apply(1, asking("report.pdf")));
     let item = &list.state(true).items[0];
-    assert_eq!((item.name.as_deref(), item.path.as_deref()), (Some("report.pdf"), None));
+    assert_eq!((item.name.as_deref(), item.path.as_deref(), item.waiting.as_deref()), (Some("report.pdf"), None, Some("Downloads")));
+    assert!(list.apply(1, DownloadEvent::Failed(DownloadFailure::NotAllowed("Downloads".into()))));
+    assert!(!list.apply(1, asking("other.pdf")), "nothing after the end");
+    let item = &list.state(true).items[0];
+    assert_eq!((item.name.as_deref(), item.path.as_deref(), item.waiting.as_deref()), (Some("report.pdf"), None, None));
+
+    list.apply(2, DownloadEvent::Started);
+    list.apply(2, asking("a.pdf"));
+    assert!(list.apply(2, DownloadEvent::Saving(PathBuf::from("/d/a (1).pdf"))));
+    let item = &list.state(true).items[0];
+    assert_eq!((item.name.as_deref(), item.waiting.as_deref()), (Some("a (1).pdf"), None), "placed: no longer waiting");
+    list.apply(3, DownloadEvent::Started);
+    list.apply(3, asking("b.pdf"));
+    list.apply(3, DownloadEvent::State(DownloadState::Cancelled));
+    assert_eq!(list.state(true).items[0].waiting, None, "cancelled: no longer waiting");
 }
 ```
 

@@ -22117,6 +22117,8 @@ def scenario_logind_wake():
 #                   total     bytes expected, or null if the server didn't say
 #                   reason    why it failed, in words, for a failure the
 #                             list can say (ui.md, DownloadFailure), else null
+#                   waiting   the folder macOS is asking the user about
+#                             for it (macOS only), else null
 #   download-failed {id, domain, code, ...}
 #            the engine's error for a download that ended early, before
 #            the list is told. id is the download's number (the list's id

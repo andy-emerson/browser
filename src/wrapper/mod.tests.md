@@ -319,16 +319,16 @@ fn a_download_goes_to_the_folder_the_user_chose() {
     assert_eq!(downloads_folder().as_deref(), Some(chosen.0.as_path()));
     let wry = dirs::download_dir().or_else(|| std::env::current_dir().ok()).unwrap();
     let mut path = wry.join("report.pdf");
-    assert!(in_downloads_folder(&mut path));
+    assert!(in_downloads_folder(&mut path, None));
     assert_eq!(path, chosen.0.join("report.pdf"));
     let mut path = wry.join("taken.txt");
-    assert!(in_downloads_folder(&mut path));
+    assert!(in_downloads_folder(&mut path, None));
     assert_eq!(path, chosen.0.join("taken (1).txt"), "numbered in the chosen folder");
 
     let gone = chosen.0.join("unplugged");
     set_downloads_folder(Some(gone.clone()));
     let mut path = wry.join("report.pdf");
-    assert!(in_downloads_folder(&mut path), "a download still goes somewhere");
+    assert!(in_downloads_folder(&mut path, None), "a download still goes somewhere");
     assert!(!path.starts_with(&gone), "a folder that is gone is passed over: {path:?}");
     set_downloads_folder(None);
     assert_ne!(downloads_folder().as_deref(), Some(gone.as_path()));
@@ -664,13 +664,13 @@ fn a_failed_write_leaves_the_chosen_file_as_it_was() {
         Err(std::io::Error::other("disk full"))
     };
     let folder = Folder::with("write-fails", &[]);
-    assert!(write_replacing(&folder.0.join("notes.md"), Some(0o644), half).is_err());
+    assert!(write_replacing(&folder.0.join("notes.md"), Bits::Exact(0o644), half).is_err());
     assert_eq!(listing(&folder.0), Vec::<String>::new(), "nothing is left");
     std::fs::write(folder.0.join("notes.md"), b"# Old\n").unwrap();
-    assert!(write_replacing(&folder.0.join("notes.md"), Some(0o644), half).is_err());
+    assert!(write_replacing(&folder.0.join("notes.md"), Bits::Exact(0o644), half).is_err());
     assert_eq!(listing(&folder.0), ["notes.md"]);
     assert_eq!(std::fs::read(folder.0.join("notes.md")).unwrap(), b"# Old\n", "the file under the name is as it was");
-    let written = write_replacing(&folder.0.join("notes.md"), Some(0o644), |file| {
+    let written = write_replacing(&folder.0.join("notes.md"), Bits::Exact(0o644), |file| {
         use std::io::Write as _;
         file.write_all(b"# Whole\n")
     });
@@ -689,7 +689,7 @@ without an answer.
 fn a_panicking_write_leaves_no_file_and_its_save_ends() {
     let folder = Folder::with("write-panics", &[]);
     let path = folder.0.join("notes.md");
-    let ended = unpanicked(|| write_replacing(&path, Some(0o644), |_| panic!("the write")));
+    let ended = unpanicked(|| write_replacing(&path, Bits::Exact(0o644), |_| panic!("the write")));
     assert_eq!(ended, Err("The save stopped.".to_string()));
     assert_eq!(listing(&folder.0), Vec::<String>::new());
 }
@@ -830,6 +830,12 @@ fn a_files_save_reads_it_afresh_with_its_permissions() {
 }
 ```
 
+A new name is a new file, whatever the original's bits: from a 0666 or
+0777 original (a USB stick's, a network share's), it is no more than
+0666 narrowed by the mask, never world-writable or executable where the
+mask would forbid it. Fails if the original's bits are set exactly on a
+new file.
+
 The bits kept are set exactly, not narrowed by the process's mask: a
 0664 or 0666 file replaced keeps its group's and others' write bits,
 and a read-only file (0444) in a writable folder is replaced, after the
@@ -862,6 +868,16 @@ fn the_bits_kept_are_set_exactly_not_narrowed_by_the_mask() {
         0o666 & !mode(&probe)
     };
     assert_eq!(mode(&fresh), 0o666 & !mask, "a brand-new file is 0666 narrowed by the mask");
+    for bits in [0o666, 0o777] {
+        let open = folder.0.join(format!("open-{bits:o}.md"));
+        std::fs::write(&open, b"# Open\n").unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(bits)).unwrap();
+        let copy = folder.0.join(format!("copy-{bits:o}.md"));
+        assert_eq!(save_to(&copy, SaveText::Edited(b"# New\n".to_vec()), &reach_of(&open)), Ok(6), "{bits:o}");
+        assert_eq!(mode(&copy), 0o666 & !mask, "a new file from a {bits:o} original is a new file, narrowed by the mask");
+        std::fs::remove_file(&copy).unwrap();
+        std::fs::remove_file(&open).unwrap();
+    }
     assert_eq!(listing(&folder.0), ["bits-444.md", "bits-664.md", "bits-666.md", "fresh.md", "probe"], "nothing hidden left");
 }
 ```

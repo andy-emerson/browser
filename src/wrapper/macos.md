@@ -3446,13 +3446,16 @@ Risks to check on the Mac, none verified:
   paused with nothing to resume from; Resume then does nothing.
 
 `Downloads` holds the number the next download gets, the downloads not
-yet ended (`running`, oldest first), and what to do with each event.
+yet ended (`running`, oldest first), the folder just checked for the
+download wry is being asked to place (`checked`, set only for that call;
+"The folder's permission"), and what to do with each event.
 
 ```rust
 #[derive(Clone)]
 pub struct Downloads {
     next: Rc<Cell<u64>>,
     running: Rc<RefCell<Vec<Running>>>,
+    checked: Rc<RefCell<Option<PathBuf>>>,
     report: Rc<dyn Fn(u64, DownloadEvent)>,
 }
 ```
@@ -3540,7 +3543,7 @@ enum Phase {
 ```rust
 impl Downloads {
     pub fn new(report: impl Fn(u64, DownloadEvent) + 'static) -> Downloads {
-        Downloads { next: Rc::new(Cell::new(1)), running: Rc::default(), report: Rc::new(report) }
+        Downloads { next: Rc::new(Cell::new(1)), running: Rc::default(), checked: Rc::default(), report: Rc::new(report) }
     }
 }
 ```
@@ -3593,7 +3596,8 @@ pub fn download_hooks<'a>(builder: WebViewBuilder<'a>, downloads: &Downloads) ->
     let (start, end) = (downloads.clone(), downloads.clone());
     builder
         .with_download_started_handler(move |url, path: &mut PathBuf| {
-            if !super::in_downloads_folder(path) {
+            let checked = start.checked.borrow().clone();
+            if !super::in_downloads_folder(path, checked.as_deref()) {
                 return false;
             }
             let placed = start.running.borrow_mut().iter_mut().find(|r| r.url == url && r.saved.is_none()).map(|r| {
@@ -3757,7 +3761,7 @@ folder, `refused`; or failed with a start error, which `ended_early`
 never hands here): resume data comes with
 that too (B134: macOS refusing WebKit the Downloads folder, error -3000),
 but nothing was written and a Resume would fail the same way, so it ends
-failed, with its reason (T3).
+failed, with its reason.
 
 ```rust
 impl Downloads {
@@ -3864,9 +3868,13 @@ resumed download is never wry's, nameable or not (DX-P1's premise, that
 no resumed `WKDownload` is nameable, is T13's finding, not documented),
 so its row can't be left Running by wry's end hook passing it over. And
 a download wry can't name never reaches wry, whatever its phase, since
-wry 0.57.1 unwraps that name. Anything else, the original download
-running as WebKit started it among them, and one no longer followed that
-wry can name, goes to wry as before.
+wry 0.57.1 unwraps that name. Nor does a download no longer followed
+(cancelled, or failed by a refusal of its folder, both of which report
+it and drop its entry themselves): wry's end hook names a download only
+by its address, so passing that end on could end another download of
+the same address still running; here it finds no entry and reports
+nothing. Anything else, the original download running as WebKit started
+it among them, goes to wry.
 
 ```rust
 impl Downloads {
@@ -3876,7 +3884,7 @@ impl Downloads {
             .borrow()
             .iter()
             .any(|r| std::ptr::eq(&*r.download, download) && matches!(r.phase, Phase::Resumed(_)));
-        resumed || wry_name(download).is_none()
+        resumed || wry_name(download).is_none() || !self.follows(download)
     }
 }
 ```
@@ -4022,15 +4030,16 @@ must not; its answer comes back on the main queue (`dispatch2`, as
 
 - **Allowed** (or any answer but a refusal, such as a folder the account
   can't read, or one gone since): the download goes on to wry's own
-  answer, as before (`download_hooks`), and WebKit writes it; were it
-  still unable to make the file, the list says so (T3, `ended_early`).
+  answer (`download_hooks`), in the folder checked (`checked`, which
+  `in_downloads_folder` is given in place of reading the Settings choice
+  again), and WebKit writes it; were it still unable to make the file,
+  the list says so (`ended_early`).
 - **Refused** (`EPERM`, `ui::DownloadFailure::from_folder_check`): WebKit
   is told no file (its completion is given nil, which cancels the
   download), wry isn't asked, and the download is reported failed with
   the reason, "Mako isn't allowed to save to Downloads." (`refused`,
   below), which main also says in a notice whose button opens System
   Settings there (`open_files_and_folders_settings`).
-
 - **Cancelled or ended meanwhile** (`answered`): the user cancelled the
   download while the look waited (its entry is gone), or WebKit ended it
   (its entry keeps a failure, below), so whatever the answer, nothing
@@ -4038,18 +4047,19 @@ must not; its answer comes back on the main queue (`dispatch2`, as
   gave to be called once, is called with no file, which for a download
   already ended or cancelled should change nothing (unchecked on a Mac).
 - **Ended by WebKit while the look waits**: WebKit doesn't wait for an
-  answer that isn't coming. A Mac run (2026-12-24, nobody answering
-  macOS's question) saw the download fail after about a minute with a
-  timeout (`NSURLErrorDomain` -1001, no resume data), and the list
-  showed a bare Failed with no name. Now the download is named from the
-  start of the look, and its end is `Unanswered` (`ended_early`): Failed,
-  "The download ended while macOS was asking whether Mako may save to
-  Downloads.", with a notice offering Open System Settings
+  answer that isn't coming: with nobody answering macOS's question, it
+  times the download out after about a minute (`NSURLErrorDomain` -1001,
+  no resume data; seen on a Mac on 2026-12-24). Such an end is
+  `Unanswered` (`ended_early`): Failed, "The download ended while macOS
+  was asking whether Mako may save to Downloads.", under the name the
+  site suggested, with a notice offering Open System Settings
   (`main.md`; `ui.md`, `DownloadUnanswered`, says why that notice).
 
 The download's entry is in the list from the start (`follow`), so a
 download waiting on macOS's question shows under the site's suggested
-name (`asking`), with no file yet. Its row offers Cancel and no Pause: Pause applies only once wry has
+name (`asking`), with no file yet, and says "Waiting for macOS's
+permission to save to Downloads…" in place of its bytes (the Downloads
+tab, from the item's `waiting`). Its row offers Cancel and no Pause: Pause applies only once wry has
 placed the file (`pause` asks for `saved`, and the Downloads tab greys it
 while the item has no path, `ui.md`), since pausing a download with no
 file would leave a Paused row nothing could resume. While macOS's
@@ -4069,19 +4079,25 @@ the main queue is served while the event loop runs (as the Markdown
 viewer's answers need too). The code builds on a Mac (the Agent's job
 142, 2026-12-24).
 
-`refused` makes a download whose folder was refused failed: its entry
-keeps the failure, so its later end (wry's, `ended`) reports the same,
-and nothing makes it paused (`interrupted`); the list has had the name
-the site suggested since the look began (`asking`, below), and is told
-that it failed, with the reason.
+`refused` makes a download whose folder was refused failed, with the
+reason, and drops its entry then, as `cancel` does, rather than waiting
+for WebKit to end it (that WebKit ends a download whose completion was
+given no file is unchecked): a later end from WebKit finds nothing and
+goes nowhere (`ends_here`), and no later download of the same address
+can be taken for it by wry's address-named hooks. The list has had the
+name the site suggested since the look began (`asking`, below). The
+entry is dropped only once `report` has run, as in `resumed_ended`,
+since it may hold the last reference to the front piece. `follows` says
+whether a download is still followed.
 
 `asking` marks a download whose folder's look has begun: its entry keeps
 the folder's name, so that WebKit ending it meanwhile fails it as
 `Unanswered` (`ended_early`), and the list is told the name the site
-suggested, or `download` for a name that isn't a plain one (D123), as
-its name only (`Named`): no path, since no file is decided for it yet
-(in the folder, that name may be another file's), so a row that fails
-in the wait still says what failed. `answered` takes the look's answer
+suggested, or `download` for a name that isn't a plain one (D123), with
+the folder it waits on (`Asking`): a name and no path, since no file is
+decided for it yet (in the folder, that name may be another file's), and
+a row that says in words that it waits for macOS's permission, since
+macOS's question may be behind a window. `answered` takes the look's answer
 for a download: it is still waiting, so it is told, only while it is
 followed (not cancelled since) and has no failure kept (not ended by
 WebKit meanwhile, which keeps one, `ended_early`); then it is no longer
@@ -4098,7 +4114,11 @@ impl Downloads {
             r.id
         };
         let name = if mako::ui::plain_file_name(std::ffi::OsStr::new(name)) { name } else { "download" };
-        (self.report)(id, DownloadEvent::Named(name.to_string()));
+        (self.report)(id, DownloadEvent::Asking { name: name.to_string(), folder: DownloadFailure::folder_name(folder) });
+    }
+
+    fn follows(&self, download: &WKDownload) -> bool {
+        self.running.borrow().iter().any(|r| std::ptr::eq(&*r.download, download))
     }
 
     fn answered(&self, download: &WKDownload) -> bool {
@@ -4111,22 +4131,26 @@ impl Downloads {
     }
 
     fn refused(&self, download: &WKDownload, failure: DownloadFailure) {
-        let id = {
+        let ended = {
             let mut running = self.running.borrow_mut();
-            let Some(r) = running.iter_mut().find(|r| std::ptr::eq(&*r.download, download)) else { return };
-            r.failure = Some(failure.clone());
-            r.id
+            let i = running.iter().position(|r| std::ptr::eq(&*r.download, download));
+            i.map(|i| running.remove(i))
         };
-        (self.report)(id, DownloadEvent::Failed(failure));
+        if let Some(r) = &ended {
+            (self.report)(r.id, DownloadEvent::Failed(failure));
+        }
+        drop(ended);
     }
 }
 ```
 
-`may_save_in` lists `folder` on a thread of its own and calls `then` on
-the main thread with the refusal, if macOS refused, or `None`. `then`
-is kept on the main thread (`MainThreadBound`): only the answer crosses
-threads. Were no thread to be had, it is called at once with `None`, and
-the download goes ahead as before this check. Called off the main
+`may_save_in` lists `folder` on a thread of its own, opening it and
+reading its first entry, so the folder's contents are read and not only
+its directory opened, and calls `then` on the main thread with the
+refusal, if macOS refused either, or `None`. `then` is kept on the main
+thread (`MainThreadBound`): only the answer crosses threads. Were no
+thread to be had, it is called at once with `None`, and the download
+goes ahead unchecked. Called off the main
 thread (never, from a delegate), it does the same.
 
 ```rust
@@ -4137,7 +4161,8 @@ fn may_save_in(folder: PathBuf, then: impl FnOnce(Option<DownloadFailure>) + 'st
     let kept: Then = Rc::new(RefCell::new(Some(then)));
     let bound = dispatch2::MainThreadBound::new(kept.clone(), mtm);
     let look = move || {
-        let refused = std::fs::read_dir(&folder).err().and_then(|e| DownloadFailure::from_folder_check(&folder, &e));
+        let listed = std::fs::read_dir(&folder).and_then(|mut entries| entries.next().transpose());
+        let refused = listed.err().and_then(|e| DownloadFailure::from_folder_check(&folder, &e));
         dispatch2::DispatchQueue::main().exec_async(move || {
             let Some(mtm) = MainThreadMarker::new() else { return };
             let then = bound.into_inner(mtm).borrow_mut().take();
@@ -4471,8 +4496,8 @@ download delegate only once Mako's own process has looked in the folder
 it goes to (`may_save_in`, under "The folder's permission"), so that
 macOS asks the user for Mako; WebKit's completion is kept until then,
 and called with no file, wry not asked, if macOS refused (B134). With no
-downloads folder at all, or no wry delegate, it goes on as before: to
-wry, or no file. A new download is passed on to
+downloads folder at all, or no wry delegate, it is called with no file
+at once. A new download is passed on to
 wry's first, which gives the download wry's download delegate, and then
 the front takes the download's delegate and follows it (`take_download`).
 A download ended early is made paused if WebKit gave resume data
@@ -4586,12 +4611,14 @@ define_class!(
             let (download, response, name, decide) = (download.retain(), response.retain(), name.retain(), decide.copy());
             let downloads = self.ivars().downloads.clone();
             downloads.asking(&download, &folder, &name.to_string());
-            may_save_in(folder, move |refused| match refused {
+            may_save_in(folder.clone(), move |refused| match refused {
                 _ if !downloads.answered(&download) => decide.call((std::ptr::null(),)),
                 None => {
+                    *downloads.checked.borrow_mut() = Some(folder);
                     let _: () = unsafe {
                         msg_send![&*wry, download: &*download, decideDestinationUsingResponse: &*response, suggestedFilename: &*name, completionHandler: &*decide]
                     };
+                    downloads.checked.borrow_mut().take();
                 }
                 Some(failure) => {
                     downloads.refused(&download, failure);
