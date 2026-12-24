@@ -4472,6 +4472,21 @@ Close row never comes from Settings, so it still closes a lane.
 - **Clear Browsing Data…** and **Keyboard Shortcuts**, menu items with
   no key (D180), open their panels over the page (`open_popup`, under
   "The popup").
+- **New Document** and **Open File…** (D290), and the Develop menu's
+  (D289): **Show Web Inspector**, **Show JavaScript Console**, **Show
+  Page Source**, **Empty Caches**, **Disable Caches**, the **User
+  Agent**'s seven and **Open Terminal**, reach stubs that log a `stub`
+  event (the command and the task that builds it) and do nothing:
+  `open_terminal_stub` (T12), `inspector_stub` (T13, the three inspector
+  items), `caches_stub` (T14, Empty and Disable Caches), `user_agent_stub`
+  (T15), and `new_document_stub` and `open_file_stub` (T16). A Develop
+  command acts only while its item is in the menus and applies
+  (`ui::Ui::menu_applies`): never while Show Develop menu is off, and the
+  inspector items only on a web page, so their keys do nothing
+  otherwise; on Linux the key has gone where it routes (a page takes
+  Ctrl+U first, `ui::route`) and is dropped here, logged as
+  `command-inert`. On the Mac the menu bar has no Develop menu then, so
+  the key never comes as a command.
 
 While a page is full screen in the main window (Linux, D20), the
 commands that would change what is shown (New, Reopen, Open address, the
@@ -4499,6 +4514,10 @@ impl Browser {
         use ui::Command as C;
         let full = self.full_screen.as_ref().is_some_and(|p| self.ui.rows.shown().contains(p)) && !wrapper::FULL_SCREEN_OWN_WINDOW;
         if full && !matches!(command, C::CloseRow | C::Reload | C::Stop | C::Back | C::Forward | C::Quit) {
+            return;
+        }
+        if command.develop() && !self.ui.menu_applies(ui::SYSTEM, command) {
+            testlog::event!("command-inert", { "command": command.name(), "develop": self.ui.settings.develop });
             return;
         }
         match command {
@@ -4569,7 +4588,44 @@ impl Browser {
             C::Quit => {
                 self.close_window();
             }
+            C::OpenTerminal => self.open_terminal_stub(),
+            C::ShowWebInspector | C::ShowJavaScriptConsole | C::ShowPageSource => self.inspector_stub(command),
+            C::EmptyCaches | C::DisableCaches => self.caches_stub(command),
+            C::UserAgent(agent) => self.user_agent_stub(agent),
+            C::NewDocument => self.new_document_stub(),
+            C::OpenFile => self.open_file_stub(),
         }
+    }
+
+    // The commands still to build: each logs and does nothing, until its
+    // task replaces it (the stub's `task`).
+    fn open_terminal_stub(&self) {
+        testlog::event!("stub", { "command": ui::Command::OpenTerminal.name(), "task": "T12" });
+    }
+
+    fn inspector_stub(&self, command: ui::Command) {
+        testlog::event!("stub", { "command": command.name(), "task": "T13" });
+    }
+
+    // A marked item (Disable Caches, the User Agent's) toggles its own
+    // check as it is chosen on the Mac (muda's check item): the menus are
+    // told their state again, so each mark is the state's.
+    fn caches_stub(&self, command: ui::Command) {
+        testlog::event!("stub", { "command": command.name(), "task": "T14" });
+        self.show_menus();
+    }
+
+    fn user_agent_stub(&self, agent: ui::UserAgent) {
+        testlog::event!("stub", { "command": ui::Command::UserAgent(agent).name(), "task": "T15" });
+        self.show_menus();
+    }
+
+    fn new_document_stub(&self) {
+        testlog::event!("stub", { "command": ui::Command::NewDocument.name(), "task": "T16" });
+    }
+
+    fn open_file_stub(&self) {
+        testlog::event!("stub", { "command": ui::Command::OpenFile.name(), "task": "T16" });
     }
 
     fn show_tab(&mut self, tab: ui::Tab) {
@@ -4680,9 +4736,12 @@ impl Browser {
         let items = ui::with_settings_key(self.ui.menu_items(ui::SYSTEM), settings_key);
         testlog::event!(
             "menus",
-            { "items": items.iter().map(|i| serde_json::json!({ "command": i.command.name(), "title": i.title, "kind": i.kind, "enabled": i.enabled })).collect::<Vec<_>>() },
+            {
+                "items": items.iter().map(|i| serde_json::json!({ "command": i.command.name(), "title": i.title, "kind": i.kind, "enabled": i.enabled, "checked": i.checked })).collect::<Vec<_>>(),
+                "develop": self.ui.settings.develop,
+            },
         );
-        self.menus.show(&items);
+        self.menus.show(&items, self.ui.settings.develop);
         if self.ui.popup() == Some(ui::Popup::Menu) {
             self.push_popup();
         }
@@ -11883,7 +11942,8 @@ pages draw the keyboard's focus ring (the engine's own ring is `auto`),
 its `aria-expanded` (`expanded`: the ☰ button's while its menu is open,
 M6 T20), its `aria-selected` and `tabindex` (`selected`, `tabindex`: the
 pane's tabs, M6 T36), its `role`, its `aria-haspopup` (`haspopup`:
-the ☰ menu's submenu rows), whether its content is taller than its box
+the ☰ menu's submenu rows), its `aria-checked` (`ariachecked`: the ☰
+menu's marked items, T11), whether its content is taller than its box
 (`scrolls`: the ☰ menu's, which never is), its computed `background-color` (`ground`: the ☰ button's
 grey while its menu is open) and its computed `color-scheme` (`scheme`:
 the schemes the engine draws its own parts of it in, a scroll bar's
@@ -11915,6 +11975,7 @@ fn log_rects(view: &WebView, event: &'static str, label: String, at: Option<Rect
                       label: el.getAttribute('aria-label'), title: el.getAttribute('title'), \
                       tag: el.tagName.toLowerCase(), \
                       disabled: el.disabled === true, checked: el.checked === true, \
+                      ariachecked: el.getAttribute('aria-checked'), \
                       focused: el === document.activeElement, \
                       value: el.tagName === 'INPUT' ? el.value : null, \
                       sel: el.tagName === 'INPUT' ? [el.selectionStart, el.selectionEnd] : null, \

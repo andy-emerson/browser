@@ -7581,7 +7581,8 @@ key press.
 
 So the browser has a menu bar, D180's, made with `muda`, Tauri's menu
 crate (trusted after M5's T10 review): the app menu, then File, Edit,
-View, History, Window and Help. The Mac's own items in it (the app
+View, History, Develop, Window and Help, Develop only while Show Develop
+menu is on (below). The Mac's own items in it (the app
 menu's, and Edit's Undo, Redo, Cut, Copy, Paste and Select All) are
 muda's predefined items, which are AppKit's own: each editing item sends
 AppKit's standard action (`undo:`, `redo:`,
@@ -7631,7 +7632,7 @@ browser's own Quit is unchecked on a Mac.
 
 The browser's own commands (D166, D180) are items too, in the menus
 D180 lists them in, after the app menu: File, Edit, View, History,
-Window and Help, as `ui::menus` lists them for the Mac, in the menu
+Develop (D289), Window and Help, as `ui::menus` lists them for the Mac, in the menu
 bar's order; the Edit menu's (Find… and the rest) after the Mac's own
 editing items and a separator, each item titled as the UI says and with its
 command's key (`ui::chord`, as muda's accelerator, `accelerator`), and
@@ -7675,7 +7676,24 @@ History, and the Help menu, which is AppKit's help menu
 (`set_as_help_menu_for_nsapp`), so AppKit puts its menu search first in
 it, with Keyboard Shortcuts below. The two items without a key open
 their panels in the popup view (`main.md`, "The popup"), as on Linux.
-Open file…, Web Inspector and Show History are later (D180), and absent.
+
+The Develop menu (D289) sits between History and Window, Safari's
+place for it, and is in the menu bar only while Show Develop menu is
+on: it is built with the others but not added, and `show`, told the
+setting each time, adds it at its place (`Menu::insert`) or takes it
+out (`Menu::remove`), so while it is off its items' keys (⌥⌘I, ⌥⌘C,
+⌥⌘U, ⌥⌘E, ⌥⌘T) are no item's, and go on to the view as any key no item
+takes does. Its User Agent is a submenu of its own, its seven items in
+it (`ui::level_rows`, `ui::nested_menus`, as the ☰ menu nests it). The
+marked items (`ui::Command::marked`: Disable Caches and the User
+Agent's) are muda's check items, `show` setting each one's check from
+`MenuItemState::checked`; muda toggles a check item's mark itself as it
+is chosen, so main tells the menus their state again after each such
+command (`main.md`, "The browser's commands"). The three inspector items
+are greyed while the active viewer isn't a web page (`ui::Ui::menu_items`,
+D220). Unchecked on a Mac: all of it (written to match the other items
+here, never compiled or run on a Mac), and whether muda's insert after
+`init_for_nsapp` shows the menu in the running menu bar at once.
 
 Settings… and Quit (D180, W5 task 10) are the app menu's own items
 (`ui::APP_MENU`): Settings… after About and a separator, with ⌘,
@@ -7735,19 +7753,22 @@ greyed item's key going on to the view (step 217).
 ```rust
 #[derive(Clone)]
 pub struct MenuBar {
-    _menu: muda::Menu,
+    menu: muda::Menu,
     items: Vec<(mako::ui::Command, muda::MenuItem)>,
+    checks: Vec<(mako::ui::Command, muda::CheckMenuItem)>,
     seconds: Vec<(mako::ui::Command, muda::MenuItem)>,
+    develop: Option<(muda::Submenu, usize)>,
+    develop_shown: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
 pub fn menu_bar(name: &str, proxy: tao::event_loop::EventLoopProxy<super::AppEvent>) -> MenuBar {
-    use mako::ui::System;
-    use muda::{AboutMetadataBuilder, Menu, MenuItem, PredefinedMenuItem, Submenu};
+    use mako::ui::{MenuRow, System};
+    use muda::{AboutMetadataBuilder, CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
     let about = AboutMetadataBuilder::new()
         .name(Some(name))
         .version(Some(env!("CARGO_PKG_VERSION")))
         .build();
-    let (mut items, mut seconds) = (Vec::new(), Vec::new());
+    let (mut items, mut checks, mut seconds) = (Vec::new(), Vec::new(), Vec::new());
     let app = Submenu::with_items(
         name,
         true,
@@ -7793,7 +7814,24 @@ pub fn menu_bar(name: &str, proxy: tao::event_loop::EventLoopProxy<super::AppEve
     )
     .expect("Edit menu");
     let menu = Menu::with_items(&[&app]).expect("menu bar");
-    let (mut windows, mut help) = (None, None);
+    let (mut windows, mut help, mut develop) = (None, None, None);
+    let mut add = |submenu: &Submenu, command: mako::ui::Command| {
+        let key = mako::ui::chord(System::Mac, command).map(accelerator);
+        if command.marked() {
+            let item = CheckMenuItem::with_id(command.name(), command.name(), false, false, key);
+            submenu.append(&item).expect("menu item");
+            checks.push((command, item));
+            return;
+        }
+        let item = MenuItem::with_id(command.name(), command.name(), false, key);
+        submenu.append(&item).expect("menu item");
+        items.push((command, item));
+        if let Some(key) = mako::ui::second_key(System::Mac, command) {
+            let hidden = MenuItem::with_id(command.name(), command.name(), false, Some(accelerator(key)));
+            submenu.append(&hidden).expect("menu item");
+            seconds.push((command, hidden));
+        }
+    };
     for (title, entries) in mako::ui::menus(System::Mac) {
         let submenu = if *title == "Edit" { edit.clone() } else { Submenu::new(*title, true) };
         if *title == "Edit" {
@@ -7804,18 +7842,17 @@ pub fn menu_bar(name: &str, proxy: tao::event_loop::EventLoopProxy<super::AppEve
             submenu.append(&PredefinedMenuItem::maximize(None)).expect("Zoom");
             submenu.append(&PredefinedMenuItem::separator()).expect("separator");
         }
-        for entry in *entries {
-            match entry {
+        let nested = mako::ui::nested_menus(entries);
+        for row in mako::ui::level_rows(entries) {
+            match row {
                 None => submenu.append(&PredefinedMenuItem::separator()).expect("separator"),
-                Some(command) => {
-                    let item = MenuItem::with_id(command.name(), command.name(), false, mako::ui::chord(System::Mac, *command).map(accelerator));
-                    submenu.append(&item).expect("menu item");
-                    items.push((*command, item));
-                    if let Some(key) = mako::ui::second_key(System::Mac, *command) {
-                        let hidden = MenuItem::with_id(command.name(), command.name(), false, Some(accelerator(key)));
-                        submenu.append(&hidden).expect("menu item");
-                        seconds.push((*command, hidden));
+                Some(MenuRow::Item(command)) => add(&submenu, command),
+                Some(MenuRow::Opens(inner)) => {
+                    let own = Submenu::new(inner, true);
+                    for &command in nested.iter().filter(|(t, _)| *t == inner).flat_map(|(_, commands)| commands) {
+                        add(&own, command);
                     }
+                    submenu.append(&own).expect("submenu");
                 }
             }
         }
@@ -7826,6 +7863,11 @@ pub fn menu_bar(name: &str, proxy: tao::event_loop::EventLoopProxy<super::AppEve
         if *title == "Window" {
             submenu.append(&PredefinedMenuItem::separator()).expect("separator");
             submenu.append(&PredefinedMenuItem::bring_all_to_front(None)).expect("Bring All to Front");
+        }
+        if *title == "Develop" {
+            // Added by `show` while Show Develop menu is on, at its place.
+            develop = Some((submenu, menu.items().len()));
+            continue;
         }
         menu.append(&submenu).expect("menu");
         match *title {
@@ -7853,7 +7895,7 @@ pub fn menu_bar(name: &str, proxy: tao::event_loop::EventLoopProxy<super::AppEve
     if let Some(mtm) = MainThreadMarker::new() {
         objc2_app_kit::NSWindow::setAllowsAutomaticWindowTabbing(false, mtm);
     }
-    MenuBar { _menu: menu, items, seconds }
+    MenuBar { menu, items, checks, seconds, develop, develop_shown: std::rc::Rc::new(std::cell::Cell::new(false)) }
 }
 
 fn hide_second_keys() {
@@ -7886,8 +7928,25 @@ fn hide_second_keys() {
 }
 
 impl MenuBar {
-    pub fn show(&self, states: &[mako::ui::MenuItemState]) {
+    pub fn show(&self, states: &[mako::ui::MenuItemState], develop: bool) {
+        if let Some((submenu, at)) = self.develop.as_ref().filter(|_| self.develop_shown.get() != develop) {
+            let done = if develop { self.menu.insert(submenu, *at) } else { self.menu.remove(submenu) };
+            if done.is_ok() {
+                self.develop_shown.set(develop);
+            }
+        }
         for state in states {
+            if let Some((_, item)) = self.checks.iter().find(|(c, _)| *c == state.command) {
+                if item.text() != state.title {
+                    item.set_text(state.title);
+                }
+                if item.is_enabled() != state.enabled {
+                    item.set_enabled(state.enabled);
+                }
+                if item.is_checked() != state.checked.unwrap_or(false) {
+                    item.set_checked(state.checked.unwrap_or(false));
+                }
+            }
             if let Some((_, item)) = self.items.iter().find(|(c, _)| *c == state.command) {
                 if item.text() != state.title {
                     item.set_text(state.title);
@@ -7950,6 +8009,10 @@ fn accelerator(chord: mako::ui::Chord) -> muda::accelerator::Accelerator {
         Key::PageUp => Code::PageUp,
         Key::PageDown => Code::PageDown,
         Key::Char('t') => Code::KeyT,
+        Key::Char('o') => Code::KeyO,
+        Key::Char('i') => Code::KeyI,
+        Key::Char('c') => Code::KeyC,
+        Key::Char('u') => Code::KeyU,
         Key::Char('l') => Code::KeyL,
         Key::Char('w') => Code::KeyW,
         Key::Char('r') => Code::KeyR,

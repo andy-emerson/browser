@@ -6790,7 +6790,7 @@ fn the_bar_and_the_menu_agree_on_home() {
         }
     }
     for system in [System::Linux, System::Mac] {
-        assert!(shortcuts(system).viewers[1].keys.iter().any(|k| k.command == Command::Home), "{system:?}: the launcher's keys list Home");
+        assert!(shortcuts(system, false).viewers[1].keys.iter().any(|k| k.command == Command::Home), "{system:?}: the launcher's keys list Home");
     }
 }
 ```
@@ -11451,7 +11451,12 @@ History ⌘Y (Safari's) and Ctrl+H (Firefox's and Chrome's), Show
 Favorites ⌥⌘B (Safari's Show Bookmarks) and Ctrl+B (Firefox's bookmarks
 sidebar), Add Lane to Favorites ⇧⌘D and Ctrl+Shift+D (Chrome's and
 Firefox's Bookmark All Tabs). Quit (W5 tasks 10 and 11) is ⌘Q, every
-Mac app's, and Ctrl+Q, Firefox's and GNOME's apps'. This fails if any
+Mac app's, and Ctrl+Q, Firefox's and GNOME's apps'. Open File… (D290)
+is ⌘O and Ctrl+O. The Develop menu's (D289): Show Web Inspector ⌥⌘I and
+Ctrl+Shift+I, Show JavaScript Console ⌥⌘C and Ctrl+Shift+J, Show Page
+Source ⌥⌘U and Ctrl+U, Empty Caches ⌥⌘E (none on Linux), Open Terminal
+⌥⌘T and Ctrl+Shift+` (read as `~` with Shift); New Document, Disable
+Caches and the User Agent's items have none. This fails if any
 key is other than these.
 
 ```rust
@@ -11488,6 +11493,11 @@ fn each_command_has_its_key_on_each_system() {
         (TogglePreview, k(c('p'), "ctrl+shift")),
         (SaveAs, k(c('s'), "ctrl")),
         (Quit, k(c('q'), "ctrl")),
+        (OpenFile, k(c('o'), "ctrl")),
+        (ShowWebInspector, k(c('i'), "ctrl+shift")),
+        (ShowJavaScriptConsole, k(c('j'), "ctrl+shift")),
+        (ShowPageSource, k(c('u'), "ctrl")),
+        (OpenTerminal, k(c('~'), "ctrl+shift")),
     ];
     let mac = [
         (NewRow, k(c('t'), "cmd")),
@@ -11519,18 +11529,56 @@ fn each_command_has_its_key_on_each_system() {
         (TogglePreview, k(c('p'), "cmd+shift")),
         (SaveAs, k(c('s'), "cmd")),
         (Quit, k(c('q'), "cmd")),
+        (OpenFile, k(c('o'), "cmd")),
+        (ShowWebInspector, k(c('i'), "cmd+alt")),
+        (ShowJavaScriptConsole, k(c('c'), "cmd+alt")),
+        (ShowPageSource, k(c('u'), "cmd+alt")),
+        (EmptyCaches, k(c('e'), "cmd+alt")),
+        (OpenTerminal, k(c('t'), "cmd+alt")),
     ];
-    assert_eq!(mac.len(), Command::ALL.len() - 3, "the menus' own two items have no key (T9), nor has Open as Table (W6)");
-    assert_eq!(linux.len(), Command::ALL.len() - 4, "nor has Use selection for find on Linux");
+    let keyless = 3 + 2 + super::UserAgent::ALL.len();
+    assert_eq!(mac.len(), Command::ALL.len() - keyless, "the menus' own two items have no key (T9), nor has Open as Table (W6), New Document, Disable Caches or a User Agent");
+    assert_eq!(linux.len(), Command::ALL.len() - keyless - 2, "nor have Use selection for find and Empty Caches on Linux");
     for (system, table) in [(System::Linux, &linux[..]), (System::Mac, &mac[..])] {
         for &(command, key) in table {
             assert_eq!(chord(system, command), Some(key), "{system:?} {command:?}");
         }
     }
     assert_eq!(chord(System::Linux, UseSelectionForFind), None, "no Linux browser has a key for it");
+    assert_eq!(chord(System::Linux, EmptyCaches), None, "Chrome has no key for it");
     for system in [System::Linux, System::Mac] {
         assert_eq!(chord(system, ClearBrowsingData), None, "Clear Browsing Data… has none (D180, as Safari)");
         assert_eq!(chord(system, KeyboardShortcuts), None, "nor has Keyboard Shortcuts");
+        assert_eq!(chord(system, NewDocument), None, "⌘N and Ctrl+N stay unused, New Window's in browsers (D166)");
+        assert_eq!(chord(system, DisableCaches), None);
+        for agent in super::UserAgent::ALL {
+            assert_eq!(chord(system, UserAgent(agent)), None, "{agent:?}");
+        }
+    }
+    assert_eq!(super::command(System::Linux, k(c('n'), "ctrl")), None, "Ctrl+N is no command");
+    assert_eq!(super::command(System::Mac, k(c('n'), "cmd")), None, "nor ⌘N");
+}
+```
+
+No two commands share a key on one system, a first or a second key
+(D166: a key is one command), so the Develop menu's and Open File…'s
+keys clash with none, and every command's name is one the menus can
+send. This fails if a key is given twice.
+
+```rust
+#[test]
+fn no_two_commands_share_a_key_on_a_system() {
+    for system in [System::Linux, System::Mac] {
+        let keys: Vec<(Command, Chord)> = Command::ALL
+            .into_iter()
+            .flat_map(|c| [chord(system, c), second_key(system, c)].into_iter().flatten().map(move |k| (c, k)))
+            .collect();
+        for (i, (a, ka)) in keys.iter().enumerate() {
+            for (b, kb) in &keys[i + 1..] {
+                assert_ne!(ka, kb, "{system:?}: {a:?} and {b:?} share {}", key_label(system, *ka));
+            }
+        }
+        assert!(keys.len() >= 35, "control: {system:?}'s keys were read ({})", keys.len());
     }
 }
 ```
@@ -11903,7 +11951,11 @@ Reload, Stop, Zoom In, Zoom Out, Actual Size), History (Back, Forward,
 Home; Show History and Show Favorites, M6 T36; Add to Favorites, M6 T16,
 and Add Lane to Favorites, T36; Clear Browsing Data…), Window (Next and
 Previous row) and Help (Keyboard Shortcuts); the Mac's Settings… is the
-app menu's (`APP_MENU`, T9b). Linux's ☰ menu (`BUTTON_MENU`, the ☰
+app menu's (`APP_MENU`, T9b). File holds New Document after New row and
+Open File… before Open address (D290); Develop (D289), between History
+and Window, holds the inspector items, Empty and Disable Caches, the
+User Agent's seven, which show as a submenu of their own
+(`level_rows`, `nested_menus`), and Open Terminal. Linux's ☰ menu (`BUTTON_MENU`, the ☰
 button's) has a submenu for each of those menus, in that order, each
 holding the same items with lines between the same groups, but Use
 Selection for Find, which has no key there; then its own items,
@@ -11924,13 +11976,21 @@ fn the_menus_are_d180s_on_each_system() {
     let flat = |system| -> Vec<(&str, Vec<Command>)> {
         menus(system).iter().map(|(name, items)| (*name, items.iter().flatten().copied().collect())).collect()
     };
+    let agents: Vec<Command> = super::UserAgent::ALL.into_iter().map(UserAgent).collect();
+    let develop: Vec<Command> = [ShowWebInspector, ShowJavaScriptConsole, ShowPageSource, EmptyCaches, DisableCaches]
+        .into_iter()
+        .chain(agents.iter().copied())
+        .chain([OpenTerminal])
+        .collect();
+    let file = vec![NewRow, NewDocument, ReopenClosedRow, OpenFile, OpenAddress, CloseRow, SaveAs, Print];
     assert_eq!(
         flat(System::Mac),
         [
-            ("File", vec![NewRow, ReopenClosedRow, OpenAddress, CloseRow, SaveAs, Print]),
+            ("File", file.clone()),
             ("Edit", vec![Find, FindNext, FindPrevious, UseSelectionForFind]),
             ("View", vec![ToggleRows, ShowDownloads, Reload, Stop, ZoomIn, ZoomOut, ActualSize, TogglePreview, OpenAsTable]),
             ("History", vec![Back, Forward, Home, ShowHistory, ShowFavorites, ToggleFavorite, ToggleLaneFavorite, ClearBrowsingData]),
+            ("Develop", develop.clone()),
             ("Window", vec![NextRow, PreviousRow]),
             ("Help", vec![KeyboardShortcuts]),
         ]
@@ -11938,14 +11998,41 @@ fn the_menus_are_d180s_on_each_system() {
     assert_eq!(
         flat(System::Linux),
         [
-            ("File", vec![NewRow, ReopenClosedRow, OpenAddress, CloseRow, SaveAs, Print]),
+            ("File", file),
             ("Edit", vec![Find, FindNext, FindPrevious]),
             ("View", vec![ToggleRows, ShowDownloads, Reload, Stop, ZoomIn, ZoomOut, ActualSize, TogglePreview, OpenAsTable]),
             ("History", vec![Back, Forward, Home, ShowHistory, ShowFavorites, ToggleFavorite, ToggleLaneFavorite, ClearBrowsingData]),
+            ("Develop", develop),
             ("Window", vec![NextRow, PreviousRow]),
             ("Help", vec![KeyboardShortcuts]),
         ]
     );
+    for system in [System::Linux, System::Mac] {
+        let (_, entries) = menus(system).iter().find(|(t, _)| *t == "Develop").copied().expect("Develop");
+        let o = |c| Some(MenuRow::Item(c));
+        assert_eq!(
+            level_rows(entries),
+            [
+                o(ShowWebInspector),
+                o(ShowJavaScriptConsole),
+                o(ShowPageSource),
+                None,
+                o(EmptyCaches),
+                o(DisableCaches),
+                None,
+                Some(MenuRow::Opens(USER_AGENT_MENU)),
+                None,
+                o(OpenTerminal)
+            ],
+            "{system:?}: D289's order, the User Agent one row opening its submenu"
+        );
+        assert_eq!(nested_menus(entries), [(USER_AGENT_MENU, agents.clone())], "{system:?}: its seven, Default first");
+        for (title, entries) in menus(system).iter().filter(|(t, _)| *t != "Develop") {
+            assert!(nested_menus(entries).is_empty(), "{system:?} {title}: no submenu of its own");
+            assert_eq!(level_rows(entries), entries.iter().map(|e| e.map(MenuRow::Item)).collect::<Vec<_>>(), "{system:?} {title}");
+        }
+        assert!(menus(system).iter().all(|(t, _)| *t != USER_AGENT_MENU), "the submenu's title is no menu's");
+    }
     assert_eq!(APP_MENU, [Settings, Quit], "the Mac's Settings… and Quit are the app menu's (D180: Mako, About, Settings…; W5 task 10)");
     assert_eq!(top_items(System::Mac), APP_MENU);
     assert_eq!(BUTTON_MENU_ITEMS, [Some(Settings), None, Some(Quit)], "the ☰ menu's own items, Quit below a line (W5 task 11)");
@@ -11964,7 +12051,9 @@ Every command with a key has exactly one item (D180), on each system,
 in a menu (on Linux, a submenu of the ☰ menu) or among `top_items`;
 the only items without a key are the two that open a panel, Clear
 Browsing Data… and Keyboard Shortcuts, and Open as Table (W6), which
-browsers give no key. This fails if a command with a
+browsers give no key, and New Document, Disable Caches and the User
+Agent's items (and on Linux Empty Caches), which Safari and Chrome give
+none. This fails if a command with a
 key has no item, or two, or an item without a key creeps in.
 
 ```rust
@@ -11982,7 +12071,12 @@ fn every_command_with_a_key_has_one_item() {
             }
         }
         let keyless: Vec<Command> = items.iter().copied().filter(|&c| chord(system, c).is_none()).collect();
-        assert_eq!(keyless, [OpenAsTable, ClearBrowsingData, KeyboardShortcuts], "{system:?}");
+        let mut want = vec![NewDocument, OpenAsTable, ClearBrowsingData];
+        want.extend((system == System::Linux).then_some(EmptyCaches));
+        want.push(DisableCaches);
+        want.extend(super::UserAgent::ALL.map(UserAgent));
+        want.push(KeyboardShortcuts);
+        assert_eq!(keyless, want, "{system:?}");
     }
 }
 ```
@@ -12014,6 +12108,11 @@ fn a_key_is_written_as_each_system_writes_it() {
         (ZoomOut, "Ctrl+-"),
         (ActualSize, "Ctrl+0"),
         (FindPrevious, "Ctrl+Shift+G"),
+        (OpenFile, "Ctrl+O"),
+        (ShowWebInspector, "Ctrl+Shift+I"),
+        (ShowJavaScriptConsole, "Ctrl+Shift+J"),
+        (ShowPageSource, "Ctrl+U"),
+        (OpenTerminal, "Ctrl+Shift+~"),
     ] {
         assert_eq!(label(System::Linux, command).as_deref(), Some(want), "Linux {command:?}");
     }
@@ -12028,6 +12127,12 @@ fn a_key_is_written_as_each_system_writes_it() {
         (PreviousRow, "⇧⌘["),
         (ZoomIn, "⌘="),
         (UseSelectionForFind, "⌘E"),
+        (OpenFile, "⌘O"),
+        (ShowWebInspector, "⌥⌘I"),
+        (ShowJavaScriptConsole, "⌥⌘C"),
+        (ShowPageSource, "⌥⌘U"),
+        (EmptyCaches, "⌥⌘E"),
+        (OpenTerminal, "⌥⌘T"),
     ] {
         assert_eq!(label(System::Mac, command).as_deref(), Some(want), "Mac {command:?}");
     }
@@ -12063,37 +12168,48 @@ marked as the shell's:
   acting on a web page, Next and Previous row by ⇧⌘] and ⇧⌘[ alone
   (⌃Tab is the terminal's there);
 - the shell's: Ctrl+C, Ctrl+D, Ctrl+Z, Ctrl+L, Ctrl+R and Tab at least,
-  written as the system writes keys.
+  written as the system writes keys;
+- the Develop menu's keys only while Show Develop menu is on (D289):
+  with it off no viewer lists one, and with it on each is listed where
+  the others of its kind are (the inspector items in a page only).
 
 This fails if a bound key is missing from the page's list or written
-otherwise, a key is listed where it doesn't reach the browser, or the
-shell's keys are missing.
+otherwise, a key is listed where it doesn't reach the browser, a
+Develop key is listed while the menu is off, or the shell's keys are
+missing.
 
 ```rust
 #[test]
 fn the_shortcuts_list_every_key_from_the_bindings() {
     use Command::*;
-    for system in [System::Linux, System::Mac] {
-        let s = shortcuts(system);
+    for (system, develop) in [(System::Linux, false), (System::Mac, false), (System::Linux, true), (System::Mac, true)] {
+        let s = shortcuts(system, develop);
         let viewers: Vec<&str> = s.viewers.iter().map(|g| g.viewer).collect();
         assert_eq!(viewers, ["page", "launcher", "terminal"], "{system:?}");
         let label = |c| {
             let keys: Vec<String> = [chord(system, c), second_key(system, c)].into_iter().flatten().map(|k| key_label(system, k)).collect();
             (!keys.is_empty()).then(|| keys.join(" or "))
         };
-        let want: Vec<(Command, String)> = Command::ALL.into_iter().filter_map(|c| label(c).map(|k| (c, k))).collect();
+        let want: Vec<(Command, String)> =
+            Command::ALL.into_iter().filter(|c| develop || !c.develop()).filter_map(|c| label(c).map(|k| (c, k))).collect();
         let got: Vec<(Command, String)> = s.viewers[0].keys.iter().map(|k| (k.command, k.key.clone())).collect();
         assert_eq!(got, want, "{system:?}: every bound key, in a page");
+        let listed = |c: Command| s.viewers.iter().any(|g| g.keys.iter().any(|k| k.command == c));
+        for c in Command::ALL.into_iter().filter(|c| c.develop() && chord(system, *c).is_some()) {
+            assert_eq!(listed(c), develop, "{system:?} {c:?}: listed only while the Develop menu is on");
+        }
         for k in &s.viewers[0].keys {
             assert_eq!(k.page_first, route(system, Holder::Page, k.command) == Route::AfterPage, "{system:?} {:?}", k.command);
             assert!(!k.title.is_empty());
         }
         let launcher: Vec<Command> = s.viewers[1].keys.iter().map(|k| k.command).collect();
-        assert_eq!(
-            launcher,
-            [Settings, Quit, NewRow, ReopenClosedRow, OpenAddress, CloseRow, ToggleRows, ShowDownloads, Home, ShowHistory, ShowFavorites, NextRow, PreviousRow],
-            "{system:?}"
-        );
+        let mut ours = vec![Settings, Quit, NewRow, ReopenClosedRow, OpenFile, OpenAddress, CloseRow, ToggleRows, ShowDownloads, Home, ShowHistory, ShowFavorites];
+        if develop {
+            ours.extend((system == System::Mac).then_some(EmptyCaches));
+            ours.push(OpenTerminal);
+        }
+        ours.extend([NextRow, PreviousRow]);
+        assert_eq!(launcher, ours, "{system:?}, Develop {develop}");
         let terminal: Vec<Command> = s.viewers[2].keys.iter().map(|k| k.command).collect();
         match system {
             System::Linux => {
@@ -12105,7 +12221,7 @@ fn the_shortcuts_list_every_key_from_the_bindings() {
                 assert_eq!(page, Some("Ctrl+Tab or Ctrl+Page Down"));
             }
             System::Mac => {
-                assert_eq!(terminal, [Settings, Quit, NewRow, ReopenClosedRow, OpenAddress, CloseRow, ToggleRows, ShowDownloads, Home, ShowHistory, ShowFavorites, NextRow, PreviousRow]);
+                assert_eq!(terminal, ours, "Develop {develop}");
                 let rows: Vec<&str> = s.viewers[2].keys.iter().filter(|k| matches!(k.command, NextRow | PreviousRow)).map(|k| k.key.as_str()).collect();
                 assert_eq!(rows, ["⇧⌘]", "⇧⌘["], "⇧⌘] leaves a terminal, ⌃Tab doesn't");
                 assert!(s.viewers[2].note.contains("⇧⌘]"), "{}", s.viewers[2].note);
@@ -12146,7 +12262,7 @@ fn the_greying_and_the_shortcuts_follow_one_rule() {
     use Command::*;
     let web = [
         Reload, Stop, Back, Forward, Print, Find, FindNext, FindPrevious, UseSelectionForFind, ZoomIn, ZoomOut, ActualSize, ToggleFavorite,
-        ToggleLaneFavorite, TogglePreview, SaveAs, OpenAsTable,
+        ToggleLaneFavorite, TogglePreview, SaveAs, OpenAsTable, ShowWebInspector, ShowJavaScriptConsole, ShowPageSource,
     ];
     for system in [System::Linux, System::Mac] {
         for c in Command::ALL {
@@ -12154,7 +12270,7 @@ fn the_greying_and_the_shortcuts_follow_one_rule() {
             assert_eq!(c.acts_on(Viewer::Launcher), !web.contains(&c), "{system:?} {c:?} on the launcher");
             assert_eq!(c.acts_on(Viewer::Terminal), !web.contains(&c), "{system:?} {c:?} on a terminal");
         }
-        let s = shortcuts(system);
+        let s = shortcuts(system, true);
         for (group, viewer, holder) in [(1, Viewer::Launcher, Holder::Ours), (2, Viewer::Terminal, Holder::Terminal)] {
             let got: Vec<Command> = s.viewers[group].keys.iter().map(|k| k.command).collect();
             let want: Vec<Command> = Command::ALL
@@ -12342,6 +12458,185 @@ fn a_menu_item_runs_only_where_the_menu_shows_it_enabled() {
 }
 ```
 
+### The Develop menu (D289, D220; T11)
+
+The Develop menu's items are for no kind of viewer while Show Develop
+menu is off: on both systems none is for the kind or enabled, so the ☰
+menu has no Develop submenu and none of them runs (`menu_applies`, which
+main asks before it acts on one). With it on, the three inspector items
+are for a web page only (D220), so on the launcher, a terminal, a
+Markdown page, a table file's grid, a JSON page in the grid and an error
+page they are greyed on the Mac and left out of the ☰ menu; Empty and
+Disable Caches, the User Agent's seven and Open Terminal are for every
+kind and apply. New Document and Open File… always apply, the setting
+either way. Disable Caches and the User Agent's items carry a mark,
+Default the one checked; no other item has one. This fails if a Develop
+item shows or runs while the menu is off, an inspector item applies to
+one of Mako's own views, or a mark is missing or misplaced.
+
+```rust
+#[test]
+fn the_develop_menus_items_follow_the_setting_and_the_viewer() {
+    use Command::*;
+    let develop: Vec<Command> = Command::ALL.into_iter().filter(|c| c.develop()).collect();
+    assert_eq!(develop.len(), 6 + super::UserAgent::ALL.len(), "control: {develop:?}");
+    let inspect = [ShowWebInspector, ShowJavaScriptConsole, ShowPageSource];
+    let state = |ui: &Ui, system: System, c: Command| {
+        let i = items(ui, system).remove(&c).expect("an item");
+        (i.kind, i.enabled)
+    };
+    let develop_shown = |ui: &Ui| ui.button_menu(System::Linux).0.iter().any(|s| s.title == "Develop");
+    let mut ui = sample_ui();
+    assert!(ui.rows.select("r4"));
+    ui.bar(BarPage { url: "https://p2.example/".into(), ..BarPage::default() }, false, false);
+    for system in [System::Linux, System::Mac] {
+        for &c in &develop {
+            assert_eq!(state(&ui, system, c), (false, false), "{system:?} {c:?}: off, in no menu");
+            assert!(!ui.menu_applies(system, c), "{system:?} {c:?}: off, it doesn't run");
+        }
+        for c in [NewDocument, OpenFile] {
+            assert_eq!(state(&ui, system, c), (true, true), "{system:?} {c:?}: always");
+        }
+    }
+    assert!(!develop_shown(&ui), "off: no Develop submenu in the ☰ menu");
+
+    ui.set_settings(super::Settings { develop: true, ..ui.settings.clone() });
+    for system in [System::Linux, System::Mac] {
+        for &c in &develop {
+            assert_eq!(state(&ui, system, c), (true, true), "{system:?} {c:?}: on, on a web page");
+            assert!(ui.menu_applies(system, c), "{system:?} {c:?}");
+        }
+    }
+    assert!(ui.open_popup(Popup::Menu));
+    let (subs, _) = ui.button_menu(System::Linux);
+    let dev = subs.iter().find(|s| s.title == "Develop").expect("on: Develop shown");
+    let rows: Vec<Vec<&str>> = dev.groups.iter().map(|g| g.iter().map(|e| e.submenu.unwrap_or(e.command)).collect()).collect();
+    assert_eq!(
+        rows,
+        [
+            vec!["show-web-inspector", "show-javascript-console", "show-page-source"],
+            vec!["empty-caches", "disable-caches"],
+            vec![USER_AGENT_MENU],
+            vec!["open-terminal"]
+        ]
+    );
+    let agents = subs.iter().find(|s| s.title == USER_AGENT_MENU).expect("its User Agent submenu");
+    assert_eq!(agents.parent, Some("Develop"));
+    let marks: Vec<(&str, Option<bool>)> = agents.groups.concat().iter().map(|e| (e.title, e.checked)).collect();
+    assert_eq!(
+        marks,
+        [
+            ("Default", Some(true)),
+            ("Safari for Mac", Some(false)),
+            ("Safari for iPhone", Some(false)),
+            ("Safari for iPad", Some(false)),
+            ("Chrome", Some(false)),
+            ("Edge", Some(false)),
+            ("Firefox", Some(false))
+        ]
+    );
+    for system in [System::Linux, System::Mac] {
+        for i in ui.menu_items(system) {
+            let want = match i.command {
+                DisableCaches => Some(false),
+                UserAgent(a) => Some(a == super::UserAgent::Default),
+                _ => None,
+            };
+            assert_eq!(i.checked, want, "{system:?} {:?}'s mark", i.command);
+        }
+    }
+    assert!(ui.open_submenu(Some(USER_AGENT_MENU)), "the User Agent opens as a level of its own");
+    assert_eq!(ui.menu_height(), menu_box_height(1 + 7, 0));
+    assert!(ui.open_submenu(Some("Develop")) && ui.menu_height() == menu_box_height(1 + 3 + 2 + 1 + 1, 3), "back in Develop");
+    ui.close_popup();
+
+    // Mako's own views: the inspector items are for a web page only.
+    let terminal = |ui: &mut Ui| {
+        assert!(ui.rows.select("r1"));
+        ui.bar(BarPage { folder: "~".into(), ..BarPage::default() }, false, false);
+    };
+    let launcher = |ui: &mut Ui| {
+        ui.rows.new_launcher();
+        ui.bar(BarPage::default(), false, false);
+    };
+    let markdown = |ui: &mut Ui| {
+        ui.rows.typed("file:///n/a.md");
+        ui.bar(BarPage { url: "file:///n/a.md".into(), markdown: true, markdown_mode: Some(Mode::Preview), ..BarPage::default() }, false, false);
+    };
+    let csv = |ui: &mut Ui| {
+        ui.rows.typed("file:///tmp/data.csv");
+        ui.bar(BarPage { url: "file:///tmp/data.csv".into(), ..BarPage::default() }, false, false);
+    };
+    let json_grid = |ui: &mut Ui| {
+        let id = ui.rows.typed("file:///tmp/rows.json");
+        assert!(ui.open_as_table(&id));
+        ui.bar(BarPage { url: "file:///tmp/rows.json".into(), ..BarPage::default() }, false, false);
+    };
+    let error = |ui: &mut Ui| {
+        assert!(ui.rows.select("r4"));
+        ui.bar(BarPage { url: "https://p2.example/".into(), refused: true, ..BarPage::default() }, false, false);
+    };
+    type Show<'a> = &'a dyn Fn(&mut Ui);
+    let views: [(&str, Show); 6] =
+        [("a terminal", &terminal), ("the launcher", &launcher), ("a Markdown page", &markdown), ("a CSV's grid", &csv), ("a JSON grid", &json_grid), ("an error page", &error)];
+    for (what, show) in views {
+        for on in [false, true] {
+            let mut ui = sample_ui();
+            ui.set_settings(super::Settings { develop: on, ..ui.settings.clone() });
+            show(&mut ui);
+            for system in [System::Linux, System::Mac] {
+                for &c in &develop {
+                    let want = on && !inspect.contains(&c);
+                    assert_eq!(state(&ui, system, c), (want, want), "{what}, Develop {on}, {system:?}: {c:?}");
+                }
+            }
+            let (subs, _) = ui.button_menu(System::Linux);
+            let shown: Vec<&str> = subs.iter().filter(|s| s.title == "Develop").flat_map(|s| s.groups.concat()).map(|e| e.submenu.unwrap_or(e.command)).collect();
+            let want: Vec<&str> = if on { vec!["empty-caches", "disable-caches", USER_AGENT_MENU, "open-terminal"] } else { vec![] };
+            assert_eq!(shown, want, "{what}, Develop {on}: the ☰ menu's Develop");
+        }
+    }
+    let mut ui = sample_ui();
+    ui.set_settings(super::Settings { develop: true, ..ui.settings.clone() });
+    let id = ui.rows.typed("file:///tmp/rows.json");
+    ui.bar(BarPage { url: "file:///tmp/rows.json".into(), ..BarPage::default() }, false, false);
+    assert!(!ui.shows_as_table(ui.rows.page(&id).unwrap()) && ui.menu_applies(System::Linux, ShowPageSource), "a JSON page as text is a web page");
+}
+```
+
+The Develop menu's keys and Open File…'s go where any command's key
+goes (`routed`; D166): on Linux to a web page first (none is reserved:
+Ctrl+Shift+I, Ctrl+Shift+J, Ctrl+U, Ctrl+O and Ctrl+Shift+` are a
+page's first, as in Chrome), to a terminal and never the browser, and
+at once from one of the browser's own views; on the Mac the menu's at
+once, a terminal's included. Ctrl+Shift+` is read as `~` with Shift
+(`linux.md`, `chord_of`), so `` ` `` with Ctrl+Shift is no command, and
+nor is `~` without Shift. This fails if a new key is reserved or
+routed otherwise than its kind.
+
+```rust
+#[test]
+fn the_new_keys_route_as_every_commands_do() {
+    use Command::*;
+    let new = [OpenFile, ShowWebInspector, ShowJavaScriptConsole, ShowPageSource, EmptyCaches, OpenTerminal];
+    for c in new {
+        assert!(!c.reserved(), "{c:?}");
+        for system in [System::Linux, System::Mac] {
+            let Some(key) = chord(system, c) else { continue };
+            for (holder, linux) in [(Holder::Page, Route::AfterPage), (Holder::Terminal, Route::Pass), (Holder::Ours, Route::Now)] {
+                let want = if system == System::Linux { linux } else { Route::Now };
+                assert_eq!(routed(system, holder, key), Some((c, want)), "{system:?} {holder:?} {c:?}");
+            }
+        }
+    }
+    assert_eq!(super::command(System::Linux, k(Key::Char('~'), "ctrl+shift")), Some(OpenTerminal));
+    assert_eq!(super::command(System::Linux, k(Key::Char('`'), "ctrl+shift")), None, "GTK gives Shift+` as ~");
+    assert_eq!(super::command(System::Linux, k(Key::Char('~'), "ctrl")), None);
+    assert_eq!(super::command(System::Mac, k(Key::Char('i'), "cmd")), None, "⌘I alone is no command");
+    assert_eq!(super::command(System::Mac, k(Key::Char('e'), "cmd")), Some(UseSelectionForFind), "⌘E stays; ⌥⌘E is Empty Caches");
+}
+```
+
 ### The ☰ menu and the panels (D180; M5 part 2 T9a)
 
 The ☰ menu, Clear Browsing Data… and Keyboard Shortcuts show in one view
@@ -12424,13 +12719,15 @@ fn the_menu_drops_from_its_button_and_the_panels_over_the_page() {
 Each level of the ☰ menu is as tall as its rows and lines
 (`menu_box_height`: `MENU_PADDING` above and below, `MENU_ROW` a row,
 `MENU_SEPARATOR` a line). With every item shown (`menu_level_heights`),
-the top level is its six submenus, a line, Settings…, a line and Quit:
-230 px; File
-is its header and six items in four groups, 3 lines: 214; Edit 112;
-View and History, the tallest, a header and eight items in four groups
-(View holds nine, but its Edit/Preview toggle and Open as Table are for
-different kinds of page, `on_markdown`, so a level shows eight at most):
-264; Window 87; Help 62. The tallest fits under the bar of a window of
+the top level is its seven submenus, a line, Settings…, a line and
+Quit: 255 px; File is its header and eight items in four groups, 3
+lines: 264; Edit 112; View and History, as tall, a header and eight
+items in four groups (View holds nine, but its Edit/Preview toggle and
+Open as Table are for different kinds of page, `on_markdown`, so a
+level shows eight at most): 264; Develop its header, three inspector
+items, the two caches', the User Agent's row and Open Terminal, in four
+groups: 239; the User Agent its header and seven: 212; Window 87; Help
+62. The tallest fits under the bar of a window of
 the first size, 1200 by 800, with room to spare, and of the minimum
 size, 320 px tall, `BAR_INSET` kept below it: the menu never
 scrolls (the Human, 2026-12-05; one menu of every item had to scroll at
@@ -12446,11 +12743,13 @@ fn each_level_of_the_menu_fits_unscrolled() {
     assert_eq!(
         heights,
         [
-            (None, 230),
-            (Some("File"), 214),
+            (None, 255),
+            (Some("File"), 264),
             (Some("Edit"), 112),
             (Some("View"), 264),
             (Some("History"), 264),
+            (Some("Develop"), 239),
+            (Some(USER_AGENT_MENU), 212),
             (Some("Window"), 87),
             (Some("Help"), 62),
         ]
@@ -12461,14 +12760,14 @@ fn each_level_of_the_menu_fits_unscrolled() {
     let mut ui = sample_ui();
     assert!(ui.open_popup(Popup::Menu));
     let (submenus, items) = ui.button_menu(System::Linux);
-    let rows = submenus.len() + items.iter().map(Vec::len).sum::<usize>();
+    let rows = submenus.iter().filter(|s| s.parent.is_none()).count() + items.iter().map(Vec::len).sum::<usize>();
     assert_eq!(items.len(), 2, "Settings…, then Quit below a line");
     assert_eq!(ui.menu_height(), menu_box_height(rows, 2), "the top level, as shown now");
     assert!(ui.open_submenu(Some("File")));
     let file = ui.button_menu(System::Linux).0.into_iter().find(|s| s.title == "File").expect("File shown");
     let n: usize = file.groups.iter().map(Vec::len).sum();
     assert_eq!(ui.menu_height(), menu_box_height(1 + n, file.groups.len() - 1), "File, as shown now");
-    assert!(ui.menu_height() < 214, "nothing shown: File holds fewer items than all ({})", ui.menu_height());
+    assert!(ui.menu_height() < 264, "nothing shown: File holds fewer items than all ({})", ui.menu_height());
     assert!(heights.iter().all(|&(_, h)| h <= tallest));
 }
 ```
@@ -12515,15 +12814,17 @@ fn the_popup_is_sent_the_items_for_the_kind_greyed_by_the_moment() {
         let (level, submenus, own) = menu(&ui, system);
         assert_eq!(level, None, "it opens at the top level");
         let items = items(&ui, system);
-        for entry in submenus.iter().flat_map(|s| s.groups.iter().flatten()).chain(own.iter().flatten()) {
+        for entry in submenus.iter().flat_map(|s| s.groups.iter().flatten()).chain(own.iter().flatten()).filter(|e| e.submenu.is_none()) {
             let command = Command::from_name(entry.command).expect("a command's name");
+            assert_eq!(entry.checked, items[&command].checked, "{system:?} {command:?}");
             assert_eq!(entry.title, items[&command].title, "{system:?} {command:?}");
             assert_eq!(entry.enabled, items[&command].enabled, "{system:?} {command:?}");
             assert_eq!(entry.key, chord(system, command).map(|k| key_label(system, k)).unwrap_or_default(), "{system:?} {command:?}");
         }
         for (title, entries) in BUTTON_MENU {
             for command in entries.iter().flatten() {
-                let sent = submenus.iter().any(|s| s.title == *title && s.groups.iter().flatten().any(|e| e.command == command.name()));
+                let title = command.submenu().unwrap_or(title);
+                let sent = submenus.iter().any(|s| s.title == title && s.groups.iter().flatten().any(|e| e.command == command.name()));
                 assert_eq!(sent, items[command].kind, "{system:?} {title} {command:?}: sent where it is for the kind");
                 assert!(items[command].kind || !items[command].enabled, "{system:?} {command:?}: never enabled outside its kind");
             }
@@ -12541,7 +12842,7 @@ fn the_popup_is_sent_the_items_for_the_kind_greyed_by_the_moment() {
     assert_eq!(
         names(&submenus),
         [
-            ("File", vec![vec!["new-row", "reopen-closed-row"], vec!["open-address"], vec!["close-row"]]),
+            ("File", vec![vec!["new-row", "new-document", "reopen-closed-row"], vec!["open-file", "open-address"], vec!["close-row"]]),
             ("View", vec![vec!["toggle-rows", "show-downloads"]]),
             ("History", vec![vec!["home"], vec!["show-history", "show-favorites"], vec!["clear-browsing-data"]]),
             ("Window", vec![vec!["next-row", "previous-row"]]),
@@ -12582,7 +12883,9 @@ fn the_popup_is_sent_the_items_for_the_kind_greyed_by_the_moment() {
     assert!(ui.open_popup(Popup::ClearData));
     assert_eq!(ui.popup_state(System::Linux), Some(PopupState::ClearData { history: true, cookies: true, cache: true }));
     assert!(ui.open_popup(Popup::Shortcuts));
-    assert_eq!(ui.popup_state(System::Linux), Some(PopupState::Shortcuts(shortcuts(System::Linux))));
+    assert_eq!(ui.popup_state(System::Linux), Some(PopupState::Shortcuts(shortcuts(System::Linux, false))));
+    ui.set_settings(super::Settings { develop: true, ..ui.settings.clone() });
+    assert_eq!(ui.popup_state(System::Linux), Some(PopupState::Shortcuts(shortcuts(System::Linux, true))), "the Develop keys, with it on");
 }
 ```
 
@@ -12664,6 +12967,16 @@ fn the_popups_messages_are_a_closed_set() {
     assert_eq!(parse_popup(r#"{"type":"command","command":3}"#), None);
     assert_eq!(parse_popup(r#"{"type":"command"}"#), None);
     assert_eq!(parse_popup(r#"{"type":"submenu","menu":"File"}"#), Some(PopupMessage::Submenu { menu: Some("File") }));
+    assert_eq!(parse_popup(r#"{"type":"submenu","menu":"Develop"}"#), Some(PopupMessage::Submenu { menu: Some("Develop") }));
+    assert_eq!(
+        parse_popup(r#"{"type":"submenu","menu":"User Agent"}"#),
+        Some(PopupMessage::Submenu { menu: Some(USER_AGENT_MENU) }),
+        "a submenu of a submenu, by its title"
+    );
+    assert_eq!(
+        parse_popup(r#"{"type":"command","command":"user-agent-chrome"}"#),
+        Some(PopupMessage::Command { command: Command::UserAgent(UserAgent::Chrome) })
+    );
     assert_eq!(parse_popup(r#"{"type":"submenu","menu":null}"#), Some(PopupMessage::Submenu { menu: None }));
     assert_eq!(parse_popup(r#"{"type":"submenu"}"#), None, "the level is given, even the top");
     assert_eq!(parse_popup(r#"{"type":"submenu","menu":"Bookmarks"}"#), None, "not a submenu");
@@ -12735,7 +13048,8 @@ acts, or ⌃Tab is taken from a terminal.
 fn an_item_is_greyed_where_it_does_not_apply() {
     use Command::*;
     let always: HashSet<Command> =
-        [NewRow, OpenAddress, ToggleRows, ShowDownloads, ClearBrowsingData, KeyboardShortcuts, Settings, Quit, ShowHistory, ShowFavorites].into();
+        [NewRow, NewDocument, OpenFile, OpenAddress, ToggleRows, ShowDownloads, ClearBrowsingData, KeyboardShortcuts, Settings, Quit, ShowHistory, ShowFavorites]
+            .into();
     let mut ui = sample_ui();
     assert_eq!(enabled(&ui, System::Mac), always.iter().copied().chain([NextRow, PreviousRow]).collect(), "nothing shown");
 

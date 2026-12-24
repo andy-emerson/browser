@@ -11875,6 +11875,65 @@ Shortcuts, D180, as Safari and Chrome give them none). Its `name` is how
 the test log names it, the Mac's menu item's id and the ☰ menu's, which
 `from_name` reads back; `ALL` lists them, in the menus' order.
 
+The File menu's New Document and Open File… (D290), and the Develop
+menu's (D289): Show Web Inspector, Show JavaScript Console and Show
+Page Source, Empty Caches, Disable Caches (a check-mark item), User
+Agent (a submenu of seven, one checked, `UserAgent`: the same list on
+every system) and Open Terminal. The Develop menu's are
+`Command::develop`: in the menus only while Show Develop menu is on
+(`Settings::develop`, under "The menus"). As built they reach main's
+stubs, which log and do nothing (`main.md`, "The browser's commands"):
+what each does comes with its own task.
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum UserAgent {
+    Default,
+    SafariMac,
+    SafariIphone,
+    SafariIpad,
+    Chrome,
+    Edge,
+    Firefox,
+}
+
+impl UserAgent {
+    pub const ALL: [UserAgent; 7] = [
+        UserAgent::Default,
+        UserAgent::SafariMac,
+        UserAgent::SafariIphone,
+        UserAgent::SafariIpad,
+        UserAgent::Chrome,
+        UserAgent::Edge,
+        UserAgent::Firefox,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            UserAgent::Default => "default",
+            UserAgent::SafariMac => "safari-mac",
+            UserAgent::SafariIphone => "safari-iphone",
+            UserAgent::SafariIpad => "safari-ipad",
+            UserAgent::Chrome => "chrome",
+            UserAgent::Edge => "edge",
+            UserAgent::Firefox => "firefox",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            UserAgent::Default => "Default",
+            UserAgent::SafariMac => "Safari for Mac",
+            UserAgent::SafariIphone => "Safari for iPhone",
+            UserAgent::SafariIpad => "Safari for iPad",
+            UserAgent::Chrome => "Chrome",
+            UserAgent::Edge => "Edge",
+            UserAgent::Firefox => "Firefox",
+        }
+    }
+}
+```
+
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Command {
@@ -11910,14 +11969,25 @@ pub enum Command {
     SaveAs,
     OpenAsTable,
     Quit,
+    NewDocument,
+    OpenFile,
+    ShowWebInspector,
+    ShowJavaScriptConsole,
+    ShowPageSource,
+    EmptyCaches,
+    DisableCaches,
+    UserAgent(UserAgent),
+    OpenTerminal,
 }
 
 impl Command {
-    pub const ALL: [Command; 32] = [
+    pub const ALL: [Command; 47] = [
         Command::Settings,
         Command::Quit,
         Command::NewRow,
+        Command::NewDocument,
         Command::ReopenClosedRow,
+        Command::OpenFile,
         Command::OpenAddress,
         Command::CloseRow,
         Command::SaveAs,
@@ -11943,6 +12013,19 @@ impl Command {
         Command::ToggleFavorite,
         Command::ToggleLaneFavorite,
         Command::ClearBrowsingData,
+        Command::ShowWebInspector,
+        Command::ShowJavaScriptConsole,
+        Command::ShowPageSource,
+        Command::EmptyCaches,
+        Command::DisableCaches,
+        Command::UserAgent(UserAgent::Default),
+        Command::UserAgent(UserAgent::SafariMac),
+        Command::UserAgent(UserAgent::SafariIphone),
+        Command::UserAgent(UserAgent::SafariIpad),
+        Command::UserAgent(UserAgent::Chrome),
+        Command::UserAgent(UserAgent::Edge),
+        Command::UserAgent(UserAgent::Firefox),
+        Command::OpenTerminal,
         Command::NextRow,
         Command::PreviousRow,
         Command::KeyboardShortcuts,
@@ -11982,14 +12065,55 @@ impl Command {
             Command::SaveAs => "save-as",
             Command::OpenAsTable => "open-as-table",
             Command::Quit => "quit",
+            Command::NewDocument => "new-document",
+            Command::OpenFile => "open-file",
+            Command::ShowWebInspector => "show-web-inspector",
+            Command::ShowJavaScriptConsole => "show-javascript-console",
+            Command::ShowPageSource => "show-page-source",
+            Command::EmptyCaches => "empty-caches",
+            Command::DisableCaches => "disable-caches",
+            Command::UserAgent(UserAgent::Default) => "user-agent-default",
+            Command::UserAgent(UserAgent::SafariMac) => "user-agent-safari-mac",
+            Command::UserAgent(UserAgent::SafariIphone) => "user-agent-safari-iphone",
+            Command::UserAgent(UserAgent::SafariIpad) => "user-agent-safari-ipad",
+            Command::UserAgent(UserAgent::Chrome) => "user-agent-chrome",
+            Command::UserAgent(UserAgent::Edge) => "user-agent-edge",
+            Command::UserAgent(UserAgent::Firefox) => "user-agent-firefox",
+            Command::OpenTerminal => "open-terminal",
         }
     }
 
     pub fn from_name(name: &str) -> Option<Command> {
         Command::ALL.into_iter().find(|c| c.name() == name)
     }
+
+    pub fn develop(self) -> bool {
+        matches!(
+            self,
+            Command::ShowWebInspector
+                | Command::ShowJavaScriptConsole
+                | Command::ShowPageSource
+                | Command::EmptyCaches
+                | Command::DisableCaches
+                | Command::UserAgent(_)
+                | Command::OpenTerminal
+        )
+    }
+
+    pub fn inspects(self) -> bool {
+        matches!(self, Command::ShowWebInspector | Command::ShowJavaScriptConsole | Command::ShowPageSource)
+    }
+
+    pub fn marked(self) -> bool {
+        matches!(self, Command::DisableCaches | Command::UserAgent(_))
+    }
 }
 ```
+
+`inspects` names the three that open the engine's own tools on a page:
+they are for web pages only, never one of Mako's own views (D220, D7).
+`marked` names the items that carry a mark, checked or not: Disable
+Caches, and the User Agent's, the one in use checked.
 
 A web page may take any key but the ones browsers keep for themselves
 (D166). The set is Chrome's: its `IsReservedCommandOrKey`
@@ -12108,7 +12232,28 @@ W5's Save As… of a Markdown page's text (task 3, D226) is ⌘S and
 Ctrl+S, the Save key everywhere, since Mako's one way to save is Save
 As; no other command has S. In a
 terminal on Linux Ctrl+H is the shell's erase and stays the
-terminal's, as every key but the way out does. `command` is the command a key is, if any:
+terminal's, as every key but the way out does.
+
+The Develop menu's keys (D289) are Safari's on the Mac and Chrome's on
+Linux, where each has one: Show Web Inspector ⌥⌘I and Ctrl+Shift+I,
+Show JavaScript Console ⌥⌘C and Ctrl+Shift+J, Show Page Source ⌥⌘U and
+Ctrl+U, Empty Caches ⌥⌘E on the Mac (Chrome has no key for it, so
+Linux has none). Open Terminal is ⌥⌘T beside them on the Mac, and
+Ctrl+Shift+` on Linux, VS Code's key for a new terminal; the platform
+reads Shift+` as the character it types, `~` (`linux.md`, `chord_of`),
+so the chord is Ctrl+Shift with `~`. Open File… (D290) is ⌘O and Ctrl+O,
+every browser's. Disable Caches, the User Agent's items and New
+Document have none (⌘N and Ctrl+N stay New Window's in every browser,
+and Mako has no windows: D166 leaves them unused). Each key was checked
+free here: no other command has I, C, U, E or T with ⌥⌘, nor O with ⌘
+alone or Ctrl alone, nor I, J or `~` with Ctrl+Shift, nor U with Ctrl
+alone; none of them is in the reserved set (`Command::reserved`, which
+is unchanged), so a page takes Ctrl+Shift+I, Ctrl+Shift+J, Ctrl+U and
+Ctrl+O first on Linux, as in Chrome. That these are Safari's and
+Chrome's keys is from knowledge, not checked against either browser
+here; ⌥⌘T is no key of Safari's that is known here.
+
+`command` is the command a key is, if any:
 exactly that key and those modifiers, or the command's second key
 (`second_key`, below); and on Linux Ctrl with `+` too, with or
 without Shift, as Zoom In: Chrome and Firefox take Ctrl++ there, which
@@ -12146,7 +12291,13 @@ pub fn chord(system: System, command: Command) -> Option<Chord> {
         Command::FindNext => (Key::Char('g'), accel(false)),
         Command::FindPrevious => (Key::Char('g'), accel(true)),
         Command::UseSelectionForFind if mac => (Key::Char('e'), accel(false)),
-        Command::UseSelectionForFind | Command::ClearBrowsingData | Command::KeyboardShortcuts | Command::OpenAsTable => return None,
+        Command::UseSelectionForFind
+        | Command::ClearBrowsingData
+        | Command::KeyboardShortcuts
+        | Command::OpenAsTable
+        | Command::NewDocument
+        | Command::DisableCaches
+        | Command::UserAgent(_) => return None,
         Command::ZoomIn => (Key::Char('='), accel(false)),
         Command::ZoomOut => (Key::Char('-'), accel(false)),
         Command::ActualSize => (Key::Char('0'), accel(false)),
@@ -12160,6 +12311,17 @@ pub fn chord(system: System, command: Command) -> Option<Chord> {
         Command::TogglePreview => (Key::Char('p'), accel(true)),
         Command::SaveAs => (Key::Char('s'), accel(false)),
         Command::Quit => (Key::Char('q'), accel(false)),
+        Command::OpenFile => (Key::Char('o'), accel(false)),
+        Command::ShowWebInspector if mac => (Key::Char('i'), mods(false, false, true, true)),
+        Command::ShowWebInspector => (Key::Char('i'), accel(true)),
+        Command::ShowJavaScriptConsole if mac => (Key::Char('c'), mods(false, false, true, true)),
+        Command::ShowJavaScriptConsole => (Key::Char('j'), accel(true)),
+        Command::ShowPageSource if mac => (Key::Char('u'), mods(false, false, true, true)),
+        Command::ShowPageSource => (Key::Char('u'), accel(false)),
+        Command::EmptyCaches if mac => (Key::Char('e'), mods(false, false, true, true)),
+        Command::EmptyCaches => return None,
+        Command::OpenTerminal if mac => (Key::Char('t'), mods(false, false, true, true)),
+        Command::OpenTerminal => (Key::Char('~'), accel(true)),
     };
     Some(Chord { key, mods })
 }
@@ -12466,7 +12628,9 @@ impl PressSeen {
 
 The menus holding the commands, D180's on each system (`menus`), each
 with its items in order (`None` a separator). On the Mac, the menu bar's
-menus after the app menu: File, Edit, View, History, Window and Help;
+menus after the app menu: File, Edit, View, History, Develop, Window and
+Help, Develop there only while Show Develop menu is on (D289; Safari's
+place for it, between its Bookmarks and Window menus);
 the Mac's wrapper builds each, the Edit menu's items after the Mac's own
 editing items, and adds the Mac's own items to the others (`macos.md`,
 "The menu bar"). The app menu's own commands, Settings… and Quit (D180:
@@ -12476,7 +12640,7 @@ place of AppKit's, so that ⌘Q asks about unsaved edits as closing the
 window does (W5 task 10). On
 Linux, the ☰ menu (`BUTTON_MENU`, the ☰ button's): its top level is a
 short list of submenus mirroring the Mac's menu bar, in its order, File,
-Edit, View, History, Window and Help, then a line and Settings…, then a
+Edit, View, History, Develop, Window and Help, then a line and Settings…, then a
 line and Quit (`BUTTON_MENU_ITEMS`, `None` a line), as GNOME's apps put
 Preferences in their main menu and Quit at its foot (W5 task 11); each
 submenu holds that Mac menu's items, with lines between the
@@ -12491,8 +12655,10 @@ the bar there, and it grew with every command added. The Mac's bar has the ☰ b
 too, but there it opens the Settings window, not a menu (`MenuButton`;
 the Human, 2026-11-24), since the menu bar holds the menus. Every command
 with a key has one item (D180), on each system, in a menu or among
-`top_items` (the Mac's app menu's, Linux's ☰ menu's own); the two
-without one open their panels. Add to / Remove from Favorites (M6 T16)
+`top_items` (the Mac's app menu's, Linux's ☰ menu's own); of those
+without one, two open their panels, and the rest (Open as Table, New
+Document, Disable Caches, the User Agent's, and on Linux Empty Caches)
+are items browsers give no key. Add to / Remove from Favorites (M6 T16)
 is in History, after Home, on both: the menus have no Bookmarks menu
 (Safari's) while the favorites are one list. M6 T36's Show History and
 Show Favorites, and Add Lane to Favorites beside Add to Favorites, are
@@ -12500,28 +12666,53 @@ there too, on both, in History after Home with a line between each
 group, as Safari's History puts Show All History in its own group. Add Lane to
 Favorites is a menu item, not a new control in the pane: the pane has
 no menu of its own (the least new interface, the Agent's choice,
-flagged).
+flagged). File holds New Document after New Lane and Open File… before
+Open Address (D290), as Safari's File holds New Tab and Open File…
+before Open Location. Develop holds D289's items in D289's order: the
+three inspector items, a line, Empty Caches and Disable Caches, a line,
+User Agent's submenu, a line, Open Terminal.
 
 ```rust
 pub const APP_MENU: &[Command] = &[Command::Settings, Command::Quit];
 
 pub type Menus = &'static [(&'static str, &'static [Option<Command>])];
 
+const FILE_MENU: &[Option<Command>] = &[
+    Some(Command::NewRow),
+    Some(Command::NewDocument),
+    Some(Command::ReopenClosedRow),
+    None,
+    Some(Command::OpenFile),
+    Some(Command::OpenAddress),
+    None,
+    Some(Command::CloseRow),
+    None,
+    Some(Command::SaveAs),
+    Some(Command::Print),
+];
+
+const DEVELOP_MENU: &[Option<Command>] = &[
+    Some(Command::ShowWebInspector),
+    Some(Command::ShowJavaScriptConsole),
+    Some(Command::ShowPageSource),
+    None,
+    Some(Command::EmptyCaches),
+    Some(Command::DisableCaches),
+    None,
+    Some(Command::UserAgent(UserAgent::Default)),
+    Some(Command::UserAgent(UserAgent::SafariMac)),
+    Some(Command::UserAgent(UserAgent::SafariIphone)),
+    Some(Command::UserAgent(UserAgent::SafariIpad)),
+    Some(Command::UserAgent(UserAgent::Chrome)),
+    Some(Command::UserAgent(UserAgent::Edge)),
+    Some(Command::UserAgent(UserAgent::Firefox)),
+    None,
+    Some(Command::OpenTerminal),
+];
+
 const MAC_MENUS: Menus = &[
     (
-        "File",
-        &[
-            Some(Command::NewRow),
-            Some(Command::ReopenClosedRow),
-            None,
-            Some(Command::OpenAddress),
-            None,
-            Some(Command::CloseRow),
-            None,
-            Some(Command::SaveAs),
-            Some(Command::Print),
-        ],
-    ),
+"File", FILE_MENU),
     ("Edit", &[Some(Command::Find), Some(Command::FindNext), Some(Command::FindPrevious), Some(Command::UseSelectionForFind)]),
     (
         "View",
@@ -12556,25 +12747,14 @@ const MAC_MENUS: Menus = &[
             Some(Command::ClearBrowsingData),
         ],
     ),
+    ("Develop", DEVELOP_MENU),
     ("Window", &[Some(Command::NextRow), Some(Command::PreviousRow)]),
     ("Help", &[Some(Command::KeyboardShortcuts)]),
 ];
 
 pub const BUTTON_MENU: Menus = &[
     (
-        "File",
-        &[
-            Some(Command::NewRow),
-            Some(Command::ReopenClosedRow),
-            None,
-            Some(Command::OpenAddress),
-            None,
-            Some(Command::CloseRow),
-            None,
-            Some(Command::SaveAs),
-            Some(Command::Print),
-        ],
-    ),
+"File", FILE_MENU),
     ("Edit", &[Some(Command::Find), Some(Command::FindNext), Some(Command::FindPrevious)]),
     (
         "View",
@@ -12609,6 +12789,7 @@ pub const BUTTON_MENU: Menus = &[
             Some(Command::ClearBrowsingData),
         ],
     ),
+    ("Develop", DEVELOP_MENU),
     ("Window", &[Some(Command::NextRow), Some(Command::PreviousRow)]),
     ("Help", &[Some(Command::KeyboardShortcuts)]),
 ];
@@ -12630,13 +12811,64 @@ pub fn top_items(system: System) -> Vec<Command> {
 }
 ```
 
+One menu holds a submenu of its own: Develop's User Agent, its seven
+items, which `Command::submenu` names. A menu's entries list them in
+place, and `level_rows` is the menu as it shows (`MenuRow`): each item a row, but
+a submenu's items, which are one row opening that submenu, at its first
+item's place; `nested_menus` is each such submenu with its items, in
+order. Both systems' menus are drawn from these (the Mac's menu bar,
+`macos.md`; the ☰ menu, `button_menu` below), so the two can't nest
+differently. A submenu's title is none of the menus' own.
+
+```rust
+pub const USER_AGENT_MENU: &str = "User Agent";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuRow {
+    Item(Command),
+    Opens(&'static str),
+}
+
+impl Command {
+    pub fn submenu(self) -> Option<&'static str> {
+        matches!(self, Command::UserAgent(_)).then_some(USER_AGENT_MENU)
+    }
+}
+
+pub fn level_rows(entries: &[Option<Command>]) -> Vec<Option<MenuRow>> {
+    let mut rows = Vec::new();
+    for entry in entries {
+        match entry.and_then(Command::submenu) {
+            Some(title) if rows.contains(&Some(MenuRow::Opens(title))) => {}
+            Some(title) => rows.push(Some(MenuRow::Opens(title))),
+            None => rows.push(entry.map(MenuRow::Item)),
+        }
+    }
+    rows
+}
+
+pub fn nested_menus(entries: &[Option<Command>]) -> Vec<(&'static str, Vec<Command>)> {
+    let mut nested: Vec<(&'static str, Vec<Command>)> = Vec::new();
+    for &command in entries.iter().flatten() {
+        if let Some(title) = command.submenu() {
+            match nested.iter_mut().find(|(t, _)| *t == title) {
+                Some((_, items)) => items.push(command),
+                None => nested.push((title, vec![command])),
+            }
+        }
+    }
+    nested
+}
+```
+
 Which commands can act on a kind of viewer at all, whatever its state
 (`Command::acts_on`), is one rule, which both the menus' greying
 (`menu_items`, below) and the Keyboard Shortcuts window's lists
 (`shortcuts`) follow, so the two can't drift apart (T9a's review, round
 1): every command on a web page (its state then decides, below); on the
 launcher, not those acting on a web page only (Reload, Stop, Back,
-Forward, Print, find and zoom), but Home, which opens home there while
+Forward, Print, find and zoom, and the Develop menu's inspector items,
+`inspects`), but Home, which opens home there while
 home is an address (whether it does now is `can_go_home`'s, the bar's
 rule, so the two can't disagree either); on a
 terminal, not those acting on a web page only. The rule is the same on
@@ -12674,7 +12906,7 @@ impl Command {
                 | C::TogglePreview
                 | C::SaveAs
                 | C::OpenAsTable
-        );
+        ) || self.inspects();
         match viewer {
             Viewer::Page => true,
             Viewer::Launcher => !web_only,
@@ -12742,6 +12974,23 @@ is a web page whose address is a local JSON file's, and is Open as Text
 while that page is in the grid (`shows_as_table`, above); a CSV's, TSV's,
 Parquet's or Arrow's grid has no use for it.
 
+The Develop menu's items (`Command::develop`) are for no kind while Show
+Develop menu is off (D289): the ☰ menu leaves them out, so its Develop
+submenu is hidden, and the Mac's menu bar has no Develop menu then
+(`macos.md`, "The menu bar", told by `show`), so their keys do nothing,
+and nor do they from Linux's keys (`main.md`, "The browser's commands",
+asks `menu_applies` of a Develop command). While it is on, the three
+inspector items (`inspects`) are for a web page only (D220): not for the
+launcher, a terminal, a Markdown page, a table grid (a table file's
+page, or a JSON page in the grid, `shows_as_table`) or an error page,
+where the Mac greys them and the ☰ menu leaves them out; the others are
+for every kind, and always apply. New Document and Open File… always
+apply. Two kinds of item carry a mark (`checked`): Disable Caches, a
+check mark while caches are off, and the User Agent's seven, the one
+in use checked, as Safari marks them. Until those are built (T14 and
+T15) nothing changes them, so Disable Caches is unchecked and Default is
+the one checked.
+
 `menu_applies` says whether a command's item is in this system's menus
 (`top_items` included) and applies now: what main asks before
 it runs an item the ☰ menu's page names (`main.md`, "The popup"), so a
@@ -12764,6 +13013,7 @@ pub struct MenuItemState {
     pub kind: bool,
     pub enabled: bool,
     pub second_key: bool,
+    pub checked: Option<bool>,
 }
 
 impl Ui {
@@ -12780,6 +13030,8 @@ impl Ui {
             None => Some(Viewer::Launcher),
             _ => None,
         };
+        let grid = focused.is_some_and(|p| p.kind == Kind::Page && (crate::grid::is_table(&p.url) || self.shows_as_table(p)));
+        let inspectable = view && !grid;
         let rows = self.rows.walkable(self.rows.selected()).len();
         let can_move = rows > 1 || (rows == 1 && self.rows.selected().is_none());
         Command::ALL
@@ -12795,7 +13047,16 @@ impl Ui {
                     | Command::Settings
                     | Command::Quit
                     | Command::ShowHistory
-                    | Command::ShowFavorites => true,
+                    | Command::ShowFavorites
+                    | Command::NewDocument
+                    | Command::OpenFile
+                    | Command::ShowWebInspector
+                    | Command::ShowJavaScriptConsole
+                    | Command::ShowPageSource
+                    | Command::EmptyCaches
+                    | Command::DisableCaches
+                    | Command::UserAgent(_)
+                    | Command::OpenTerminal => true,
                     Command::ReopenClosedRow => self.rows.can_reopen(),
                     Command::CloseRow => focused.is_some(),
                     Command::Home => self.can_go_home(bar.is_some_and(|b| b.refused)),
@@ -12814,13 +13075,15 @@ impl Ui {
                         view && focused.is_some_and(|p| next_zoom(self.zoom_of(&p.id), command, self.settings.zoom) != self.zoom_of(&p.id))
                     }
                 };
-                let kind = command.on_markdown().is_none_or(|m| m == markdown) && viewer.is_none_or(|v| command.acts_on(v));
+                let develop = !command.develop() || (self.settings.develop && (!command.inspects() || inspectable));
+                let kind = develop && command.on_markdown().is_none_or(|m| m == markdown) && viewer.is_none_or(|v| command.acts_on(v));
                 let enabled = kind && now;
                 let holder = if viewer == Some(Viewer::Terminal) { Holder::Terminal } else { Holder::Ours };
                 let second = enabled
                     && second_key(system, command).is_some_and(|k| routed(system, holder, k).is_some_and(|(_, r)| r != Route::Pass));
                 let title = if command == Command::Quit && system == System::Mac { "Quit Mako" } else { self.title(command) };
-                MenuItemState { command, title, kind, enabled, second_key: second }
+                let checked = command.marked().then_some(command == Command::UserAgent(UserAgent::Default));
+                MenuItemState { command, title, kind, enabled, second_key: second, checked }
             })
             .collect()
     }
@@ -12883,6 +13146,15 @@ fn title(command: Command) -> &'static str {
         Command::SaveAs => "Save As…",
         Command::OpenAsTable => "Open as Table",
         Command::Quit => "Quit",
+        Command::NewDocument => "New Document",
+        Command::OpenFile => "Open File…",
+        Command::ShowWebInspector => "Show Web Inspector",
+        Command::ShowJavaScriptConsole => "Show JavaScript Console",
+        Command::ShowPageSource => "Show Page Source",
+        Command::EmptyCaches => "Empty Caches",
+        Command::DisableCaches => "Disable Caches",
+        Command::UserAgent(agent) => agent.title(),
+        Command::OpenTerminal => "Open Terminal",
     }
 }
 ```
@@ -12963,7 +13235,9 @@ items (D180).
   previous lane), and ⌃Tab the terminal's.
 
 Each command is named by its title (`title`), the toggles by what they
-do either way. `Shortcuts` is what the window is sent.
+do either way. The Develop menu's keys are listed only while Show
+Develop menu is on (`develop`), since they do nothing while it is off
+(D289). `Shortcuts` is what the window is sent.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -13019,11 +13293,11 @@ const SHELL_KEYS: [(Key, &str); 10] = [
     (Key::Char('u'), "Delete to the start of the line"),
 ];
 
-pub fn shortcuts(system: System) -> Shortcuts {
+pub fn shortcuts(system: System, develop: bool) -> Shortcuts {
     let keys = |holder: Holder, viewer: Viewer| -> Vec<Shortcut> {
         Command::ALL
             .into_iter()
-            .filter(|&c| c.acts_on(viewer))
+            .filter(|&c| c.acts_on(viewer) && (develop || !c.develop()))
             .filter_map(|c| {
                 let reach: Vec<String> = [chord(system, c), second_key(system, c)]
                     .into_iter()
@@ -13121,8 +13395,8 @@ suggestion list is open, and says whether one was. The
 Settings window is no panel: none of these close it. The ☰ menu
 opens at its top level, and closing it forgets the submenu it showed.
 
-`open_submenu` shows a submenu of the ☰ menu, by its title, or the top
-level for `None`, and says whether that changed what is shown: only
+`open_submenu` shows a submenu of the ☰ menu (User Agent, a submenu of
+Develop, among them), by its title, or the top level for `None`, and says whether that changed what is shown: only
 while the menu is open and the submenu is shown there now (one with no
 item for the active viewer's kind is hidden, `popup_state`; asked while
 it is hidden, `shown_level` forgets it, so it doesn't open again when
@@ -13204,11 +13478,13 @@ for each line (`menu_box_height`; the page's CSS gives the same sizes):
 the top level's rows are its submenus and its own items, with a line
 after the submenus and between its own items' groups (Settings…, then
 Quit); a submenu's are its header and its items, with a line
-between its groups. No line is drawn under a submenu's header: the
+between its groups, a row opening a submenu of its own (Develop's User
+Agent) counting as one. No line is drawn under a submenu's header: the
 tallest level, View or History with every item one kind of page can
 show (View's Edit/Preview toggle is a Markdown page's and its Open as
 Table never is, `on_markdown`, so the two are never shown together),
-header included, is then 264 px (`menu_level_heights`), which fits under the bar,
+header included, is then 264 px (`menu_level_heights`), as File is
+with New Document and Open File…, which fits under the bar,
 `BAR_INSET` kept below it, even at the minimum height, 320 px, so
 the menu never scrolls (with a line, 273 px would not fit there; the
 Agent's choice, flagged). The ☰ menu is Linux's, so its levels are
@@ -13239,14 +13515,20 @@ pub fn menu_box_height(rows: usize, separators: usize) -> u32 {
 
 pub fn menu_level_heights() -> Vec<(Option<&'static str>, u32)> {
     let level = |items: &[Option<Command>], markdown: bool| {
-        let shown = |i: &Option<Command>| i.is_none_or(|c| c.on_markdown().is_none_or(|m| m == markdown));
-        let kept: Vec<Option<Command>> = items.iter().copied().filter(shown).collect();
+        let shown = |r: &Option<MenuRow>| match r {
+            Some(MenuRow::Item(c)) => c.on_markdown().is_none_or(|m| m == markdown),
+            _ => true,
+        };
+        let kept: Vec<Option<MenuRow>> = level_rows(items).into_iter().filter(shown).collect();
         let groups = kept.split(|i| i.is_none()).filter(|g| !g.is_empty()).count();
         menu_box_height(1 + kept.iter().flatten().count(), groups.saturating_sub(1))
     };
     let own = BUTTON_MENU_ITEMS.iter().flatten().count();
     let top = menu_box_height(BUTTON_MENU.len() + own, BUTTON_MENU_ITEMS.split(|i| i.is_none()).count());
-    let subs = BUTTON_MENU.iter().map(|(title, items)| (Some(*title), level(items, true).max(level(items, false))));
+    let subs = BUTTON_MENU.iter().flat_map(|(title, items)| {
+        let nested = nested_menus(items).into_iter().map(|(t, commands)| (Some(t), menu_box_height(1 + commands.len(), 0)));
+        std::iter::once((Some(*title), level(items, true).max(level(items, false)))).chain(nested)
+    });
     std::iter::once((None, top)).chain(subs).collect()
 }
 
@@ -13273,9 +13555,10 @@ impl Ui {
         match self.shown_level().and_then(|t| submenus.iter().find(|s| s.title == t)) {
             Some(s) => menu_box_height(1 + s.groups.iter().map(Vec::len).sum::<usize>(), s.groups.len().saturating_sub(1)),
             None => {
+                let top = submenus.iter().filter(|s| s.parent.is_none()).count();
                 let own: usize = items.iter().map(Vec::len).sum();
-                let lines = items.len().saturating_sub(1) + usize::from(!submenus.is_empty() && !items.is_empty());
-                menu_box_height(submenus.len() + own, lines)
+                let lines = items.len().saturating_sub(1) + usize::from(top > 0 && !items.is_empty());
+                menu_box_height(top + own, lines)
             }
         }
     }
@@ -13287,11 +13570,17 @@ tagged by its `kind`:
 
 - the ☰ menu (`button_menu`): the level shown (`level`, a submenu's
   title, or none for the top level); the submenus shown, each with its
-  title and its groups of items; and the top level's own items, in
-  their groups (Settings…; Quit). Each item has its command's name, its title as
-  `menu_items` gives it now, and its key as the system writes it
-  (`key_label`; none for an item without one), and whether it applies
-  now (`enabled`; greyed where it doesn't). Only the items for the
+  title, the submenu it is in (`parent`: none for one of the top level's,
+  Develop for User Agent) and its groups of items; and the top level's
+  own items, in their groups (Settings…; Quit). Each item has its
+  command's name, its title as `menu_items` gives it now, and its key as
+  the system writes it (`key_label`; none for an item without one),
+  whether it applies now (`enabled`; greyed where it doesn't), and its
+  mark (`checked`, for Disable Caches and the User Agent's items, none
+  for the others). A row that opens a submenu of a submenu (Develop's
+  User Agent) is an item with no command, naming that submenu
+  (`submenu`), shown only while the submenu it opens is; its submenu's
+  header goes back to the submenu it is in. Only the items for the
   active viewer's kind are sent (`MenuItemState::kind`, the Human,
   2026-12-05), from `menu_items`, the rule the Mac's menu bar greys by,
   so the two can't disagree. A group left with no item is dropped, so no
@@ -13313,11 +13602,14 @@ pub struct MenuEntry {
     pub title: &'static str,
     pub key: String,
     pub enabled: bool,
+    pub checked: Option<bool>,
+    pub submenu: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Submenu {
     pub title: &'static str,
+    pub parent: Option<&'static str>,
     pub groups: Vec<Vec<MenuEntry>>,
 }
 
@@ -13338,21 +13630,45 @@ impl Ui {
                 title: i.title,
                 key: chord(system, command).map(|k| key_label(system, k)).unwrap_or_default(),
                 enabled: i.enabled,
+                checked: i.checked,
+                submenu: None,
             })
         };
-        let groups = |entries: &[Option<Command>]| -> Vec<Vec<MenuEntry>> {
-            entries
-                .split(|e| e.is_none())
-                .map(|g| g.iter().flatten().filter_map(|&c| entry(c)).collect::<Vec<_>>())
+        let opens = |title: &'static str| MenuEntry { command: "", title, key: String::new(), enabled: true, checked: None, submenu: Some(title) };
+        let mut submenus = Vec::new();
+        for &(title, entries) in BUTTON_MENU {
+            let nested: Vec<Submenu> = nested_menus(entries)
+                .into_iter()
+                .map(|(t, commands)| {
+                    let shown: Vec<MenuEntry> = commands.into_iter().filter_map(entry).collect();
+                    Submenu { title: t, parent: Some(title), groups: if shown.is_empty() { vec![] } else { vec![shown] } }
+                })
+                .filter(|s| !s.groups.is_empty())
+                .collect();
+            let groups: Vec<Vec<MenuEntry>> = level_rows(entries)
+                .split(|r| r.is_none())
+                .map(|g| {
+                    g.iter()
+                        .flatten()
+                        .filter_map(|row| match *row {
+                            MenuRow::Item(c) => entry(c),
+                            MenuRow::Opens(t) => nested.iter().any(|n| n.title == t).then(|| opens(t)),
+                        })
+                        .collect::<Vec<_>>()
+                })
                 .filter(|g| !g.is_empty())
-                .collect()
-        };
-        let submenus = BUTTON_MENU
-            .iter()
-            .map(|(title, entries)| Submenu { title, groups: groups(entries) })
-            .filter(|s| !s.groups.is_empty())
+                .collect();
+            if !groups.is_empty() {
+                submenus.push(Submenu { title, parent: None, groups });
+                submenus.extend(nested);
+            }
+        }
+        let own = BUTTON_MENU_ITEMS
+            .split(|e| e.is_none())
+            .map(|g| g.iter().flatten().filter_map(|&c| entry(c)).collect::<Vec<_>>())
+            .filter(|g| !g.is_empty())
             .collect();
-        (submenus, groups(BUTTON_MENU_ITEMS))
+        (submenus, own)
     }
 
     fn shown_level(&self) -> Option<&'static str> {
@@ -13371,7 +13687,7 @@ impl Ui {
                 PopupState::Menu { level: self.shown_level(), submenus, items }
             }
             Popup::ClearData => PopupState::ClearData { history: true, cookies: true, cache: true },
-            Popup::Shortcuts => PopupState::Shortcuts(shortcuts(system)),
+            Popup::Shortcuts => PopupState::Shortcuts(shortcuts(system, self.settings.develop)),
         })
     }
 }
@@ -13383,7 +13699,8 @@ trusted view's are (D7): it may say its page is `ready`, ask to `close`
 menu item (`command`, naming a command by its name, read back as the
 command while the message is parsed, so main gets only a command there
 is), ask to show a level of the ☰ menu (`submenu`, naming a submenu of
-`BUTTON_MENU` by its title, read back as that title, or `null` for the
+`BUTTON_MENU`, or a submenu of one of its menus (User Agent,
+`nested_menus`), by its title, read back as that title, or `null` for the
 top level; the field is required: `SubmenuTitle` names the title's
 type, `&'static str`, so that serde doesn't take the field as borrowed
 from the message), or ask to
@@ -13422,10 +13739,13 @@ fn command_by_name<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Command, D
 pub type SubmenuTitle = &'static str;
 
 fn submenu_by_title<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<SubmenuTitle>, D::Error> {
+    let titles = BUTTON_MENU
+        .iter()
+        .flat_map(|&(t, entries)| std::iter::once(t).chain(nested_menus(entries).into_iter().map(|(n, _)| n)));
     match Option::<String>::deserialize(de)? {
         None => Ok(None),
-        Some(title) => match BUTTON_MENU.iter().find(|(t, _)| *t == title) {
-            Some((t, _)) => Ok(Some(t)),
+        Some(title) => match titles.into_iter().find(|t| *t == title) {
+            Some(t) => Ok(Some(t)),
             None => Err(serde::de::Error::custom("not a submenu")),
         },
     }

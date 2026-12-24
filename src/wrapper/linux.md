@@ -5888,6 +5888,6 @@ pub fn menu_bar(_name: &str, _proxy: tao::event_loop::EventLoopProxy<super::AppE
 }
 
 impl MenuBar {
-    pub fn show(&self, _items: &[mako::ui::MenuItemState]) {}
+    pub fn show(&self, _items: &[mako::ui::MenuItemState], _develop: bool) {}
 }
 ```

@@ -9106,7 +9106,9 @@ def scenario_focus_keys():
     would send the marker as an address, which the bar logs and the server
     sees, and a key on one of its buttons would send that button's message.
     Control: the marker typed into the address field itself does reach the
-    bar and the server."""
+    bar and the server. T11: before that control, Ctrl+O, Open File…'s
+    key, in the left page: it sees it, the right never does, and the
+    browser hears it once, after the page (its stub runs once)."""
     reset_server_log()
     data = WORK / f"keys-{time.time_ns()}"
     write_rows(data, [("e2", ("e1", "http://localhost:8080/keys?name=L", "page"), None),
@@ -9146,6 +9148,13 @@ def scenario_focus_keys():
         # bar is typed into (54ff932: 1.5 s).
         watch_on(typed, 1.5)
         seen["end"] = time.time()
+        # T11: Open File…'s key in the left page, which has the keyboard.
+        t = seen["o"] = time.time()
+        xdo("key", "ctrl+o")
+        keys_reported("L", ["o"], t)
+        wait_for(before, lambda e: e["event"] == "stub" and e["detail"]["command"] == "open-file", "Open File…'s stub", after=t)
+        watch_on(t, 1.0)  # the subject: once only, and never the right page
+        seen["o end"] = time.time()
         # Control: the same text typed into the address field reaches the bar.
         t = time.time()
         type_address(wid, BAR_MARKER)
@@ -9198,6 +9207,11 @@ def scenario_focus_keys():
     # the marker never sent as an address.
     from_bar = [e["detail"]["message"] for e in ev if e["event"] == "chrome-message"
                 and l is not None and end is not None and l <= e["t"] <= end]
+    o, o_end = seen.get("o"), seen.get("o end")
+    stubs = [e for e in ev if e["event"] == "stub" and o and o_end and o <= e["t"] <= o_end]
+    check("focus keys: Ctrl+O in the left page reaches it, never the right one, and Open File… runs once (T11)",
+          bool(o and o_end) and "o" in keys("L", o, o_end) and keys("R", o, o_end) == []
+          and [e["detail"]["command"] for e in stubs] == ["open-file"], (keys("L", o, o_end), keys("R", o, o_end), stubs))
     check("after clicking the left page, Tab and typing never reach the bar (no bar message, no marker)",
           l is not None and from_bar == [] and not any(TAB_MARKER in m for m in bar_msgs)
           and not any("tab-escaped" in p for p in paths()), from_bar or bar_msgs)
@@ -9318,6 +9332,10 @@ def scenario_keys():
     - Ctrl+L in P: P takes it (not reserved): the field isn't opened.
     - Ctrl+Tab to R; there Ctrl+Shift+L opens the rows pane, Ctrl+J the
       downloads list, and Alt+Home makes R the launcher in its place.
+    - T11: Ctrl+O in Q: Q sees it first (not reserved), then Open File…
+      reaches its stub. Ctrl+U in Q, Show Develop menu off: Q sees it, the
+      browser hears it (Show Page Source) and does nothing (command-inert,
+      no stub). Ctrl+U in P, which takes every key: no command at all.
     """
     reset_server_log()
     data = WORK / f"keys-commands-{time.time_ns()}"
@@ -9365,6 +9383,19 @@ def scenario_keys():
         seen["reload"] = bool(logged(is_command("reload"), "Reload", after=t) and commit("e3", KEYS_Q, t))
         if not (seen["reload"] and finished(KEYS_Q, after=t)):
             return
+        # T11: Open File… and a Develop key, in a page that takes none.
+        t = press("q ctrl+o", "ctrl+o")
+        seen["q_saw_o"] = bool(keys_reported("Q", ["o"], t))
+        seen["open_file"] = bool(logged(is_command("open-file"), "Open File…", after=t)
+                                 and logged(lambda e: e["event"] == "stub" and e["detail"]["command"] == "open-file",
+                                            "Open File…'s stub", after=t))
+        t = press("q ctrl+u", "ctrl+u")
+        seen["q_saw_u"] = bool(keys_reported("Q", ["u"], t))
+        seen["source_inert"] = bool(logged(lambda e: e["event"] == "command-inert"
+                                           and e["detail"]["command"] == "show-page-source" and e["detail"]["develop"] is False,
+                                           "Ctrl+U doing nothing, the Develop menu off", after=t))
+        watch_on(t, 0.5)  # the subject: no stub runs for it
+        seen["source_stubs"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "stub" and e["t"] >= t]
         # Ctrl+L: the field takes the keyboard, its text selected; what is
         # typed replaces it.
         t = press("q ctrl+l", "ctrl+l")
@@ -9461,6 +9492,11 @@ def scenario_keys():
         seen["p_took_l"] = bool(keys_reported("P", ["l"], t))
         watch_on(t, 1.0)
         seen["p_l_end"] = time.time()
+        # Ctrl+U in P, which takes it: no command.
+        t = press("p ctrl+u", "ctrl+u")
+        seen["p_took_u"] = bool(keys_reported("P", ["u"], t))
+        watch_on(t, 1.0)
+        seen["p_u_end"] = time.time()
         # Ctrl+Tab to R, which takes no key; there Ctrl+Shift+L, the rows
         # pane, and Ctrl+J, the downloads list (P would take both).
         t = press("p ctrl+Tab to R", "ctrl+Tab")
@@ -9533,6 +9569,15 @@ def scenario_keys():
     check("keys: a page takes Ctrl+L (not reserved): the field isn't opened",
           seen.get("p_took_l") and a is not None and b is not None
           and not [c for c in commands if c["detail"]["command"] == "open-address" and a <= c["t"] <= b], seen.get("p_took_l"))
+    check("keys: Ctrl+O in a page that doesn't take it: the page sees it first, then Open File… reaches its stub (T11)",
+          seen.get("q_saw_o") and seen.get("open_file"), (seen.get("q_saw_o"), seen.get("open_file")))
+    check("keys: Ctrl+U with the Develop menu off: the page sees it, and the browser does nothing with it (no stub)",
+          seen.get("q_saw_u") and seen.get("source_inert") and seen.get("source_stubs") == [],
+          (seen.get("q_saw_u"), seen.get("source_inert"), seen.get("source_stubs")))
+    a, b = m.get("p ctrl+u"), seen.get("p_u_end")
+    check("keys: a page takes Ctrl+U (not reserved): no command",
+          seen.get("p_took_u") and a is not None and b is not None
+          and not [c for c in commands if c["detail"]["command"] == "show-page-source" and a <= c["t"] <= b], seen.get("p_took_u"))
     check("keys: Ctrl+Shift+L opens the rows pane", seen.get("rows"), seen)
     check("keys: Ctrl+J opens the downloads list", seen.get("downloads"), seen)
     check("keys: the menus' item says Hide Downloads while the right pane shows the downloads, and Show Downloads once "
@@ -9542,8 +9587,8 @@ def scenario_keys():
     p_keys = keys("P", start, end)
     check("keys: the page that takes every key never saw a reserved key (Tab, T or W with Ctrl)",
           start is not None and end is not None and not {"Tab", "t", "T", "w", "W"} & set(p_keys), p_keys)
-    check("keys: control: that page saw the keys that aren't reserved (R and L)",
-          {"r", "l"} <= set(p_keys), p_keys)
+    check("keys: control: that page saw the keys that aren't reserved (R, L and U)",
+          {"r", "l", "u"} <= set(p_keys), p_keys)
 
 
 def scenario_keys_click_terminal():
@@ -20230,16 +20275,27 @@ def scenario_bar_order():
 MENU_BUTTON = "button#menu"
 # The ☰ menu's submenus on Linux, in order (the Mac's menus, ui.md
 # BUTTON_MENU), each with every item it can hold, in its groups (lines
-# between them); Use Selection for Find isn't Linux's.
+# between them); Use Selection for Find isn't Linux's. "@User Agent" is
+# Develop's row that opens its own submenu, MENU_NESTED's (T11, D289).
 MENU_SUBMENUS = {
-    "File": [["new-row", "reopen-closed-row"], ["open-address"], ["close-row"], ["save-as", "print"]],
+    "File": [["new-row", "new-document", "reopen-closed-row"], ["open-file", "open-address"], ["close-row"], ["save-as", "print"]],
     "Edit": [["find", "find-next", "find-previous"]],
     "View": [["toggle-rows", "show-downloads"], ["reload", "stop"], ["zoom-in", "zoom-out", "actual-size"], ["toggle-preview", "open-as-table"]],
     "History": [["back", "forward", "home"], ["show-history", "show-favorites"], ["toggle-favorite", "toggle-lane-favorite"],
                 ["clear-browsing-data"]],
+    "Develop": [["show-web-inspector", "show-javascript-console", "show-page-source"], ["empty-caches", "disable-caches"],
+                ["@User Agent"], ["open-terminal"]],
     "Window": [["next-row", "previous-row"]],
     "Help": [["keyboard-shortcuts"]],
 }
+USER_AGENTS = ["default", "safari-mac", "safari-iphone", "safari-ipad", "chrome", "edge", "firefox"]
+MENU_NESTED = {"User Agent": [[f"user-agent-{a}" for a in USER_AGENTS]]}
+
+
+def menu_slug(title):
+    """A submenu's row's name as the ☰ menu writes it: submenu-<its title
+    in lower case, a hyphen for each space>."""
+    return "submenu-" + title.lower().replace(" ", "-")
 # Each item's key on Linux, as the menu writes it (G16's keys, D166; none
 # for the two items that open a panel).
 MENU_KEYS = {
@@ -20250,6 +20306,9 @@ MENU_KEYS = {
     "back": "Alt+Left", "forward": "Alt+Right", "home": "Alt+Home", "show-history": "Ctrl+H", "show-favorites": "Ctrl+B",
     "toggle-favorite": "Ctrl+D", "toggle-lane-favorite": "Ctrl+Shift+D", "clear-browsing-data": "", "next-row": "Ctrl+Tab",
     "previous-row": "Ctrl+Shift+Tab", "settings": "Ctrl+,", "keyboard-shortcuts": "", "open-as-table": "", "quit": "Ctrl+Q",
+    "new-document": "", "open-file": "Ctrl+O", "show-web-inspector": "Ctrl+Shift+I", "show-javascript-console": "Ctrl+Shift+J",
+    "show-page-source": "Ctrl+U", "empty-caches": "", "disable-caches": "", "open-terminal": "Ctrl+Shift+~",
+    **{f"user-agent-{a}": "" for a in USER_AGENTS},
 }
 CLEAR_PANEL = [(1200 - 360) // 2, 44 + 12, 360, 240]
 SHORTCUTS_PANEL = [(1200 - 640) // 2, 44 + 12, 640, 720]
@@ -20277,11 +20336,16 @@ def menu_expected(title, applies):
     top level is the submenus with such an item, then Settings…, then
     Quit, a line before each; a submenu is its header, then its groups'
     such items, empty groups dropped."""
+    def holds(c):
+        return any(n in applies for g in MENU_NESTED[c[1:]] for n in g) if c.startswith("@") else c in applies
+
+    def row(c):
+        return menu_slug(c[1:]) if c.startswith("@") else f"item-{c}"
     if title is None:
-        subs = [f"submenu-{t.lower()}" for t, gs in MENU_SUBMENUS.items() if any(c in applies for g in gs for c in g)]
+        subs = [menu_slug(t) for t, gs in MENU_SUBMENUS.items() if any(holds(c) for g in gs for c in g)]
         own = [["item-settings"], ["item-quit"]]
         return subs + ["item-settings", "item-quit"], ([subs] if subs else []) + own
-    groups = [[f"item-{c}" for c in g if c in applies] for g in MENU_SUBMENUS[title]]
+    groups = [[row(c) for c in g if holds(c)] for g in (MENU_SUBMENUS.get(title) or MENU_NESTED[title])]
     groups = [g for g in groups if g]
     if groups:
         groups[0] = ["back"] + groups[0]
@@ -20848,6 +20912,227 @@ def scenario_menu():
           and "submenu-file" in (seen.get("ended again") or {}), bool(seen.get("ended again")))
 
 
+def scenario_develop_menu():
+    """T11 (D289, D220, D290): the Develop menu, on Linux the ☰ menu's
+    Develop submenu, there only while Show Develop menu is on; its keys
+    do nothing while it is off. Its commands reach stubs that log and do
+    nothing (each names the task that builds it).
+
+    1. A web page that takes no key (Q), the setting off (a first
+       launch): the ☰ menu's top level has no Develop row, and the menus'
+       state has every Develop item for no kind. Keyboard Shortcuts lists
+       no Develop key. Ctrl+Shift+I, Ctrl+Shift+J, Ctrl+U and
+       Ctrl+Shift+` reach the browser after the page and do nothing
+       (command-inert, no stub); a popup message naming one runs nothing.
+    2. Show Develop menu turned on in Settings (its message): the ☰ menu's
+       top level shows Develop between History and Window; a real click
+       opens it: the three inspector items with their keys, Empty and
+       Disable Caches (unchecked), a row opening User Agent, and Open
+       Terminal, as tall as its rows, unscrolled. The User Agent row opens
+       its own level: its header, then its seven, Default checked; the
+       header goes back to Develop, the keyboard on the User Agent row. A
+       real click on Empty Caches runs its stub and closes the menu.
+       Keyboard Shortcuts lists the Develop keys among a page's. The keys
+       now reach their stubs: Ctrl+Shift+I (T13), Ctrl+U (T13),
+       Ctrl+Shift+` (T12).
+    3. On the launcher (New lane), Develop on: Develop shows no inspector
+       item (D220: web pages only), and Ctrl+Shift+I does nothing there.
+    4. File holds New Document and Open File… on the launcher, each
+       reaching its stub (T16) by a real click.
+
+    Fails on the code before T11: there are no Develop commands, no
+    Develop submenu and no stubs."""
+    label = "develop-menu"
+    reset_server_log()
+    data = WORK / f"develop-menu-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", KEYS_Q, "page"), None)])
+    seen = {}
+    keys = (("inspector", "ctrl+shift+i", "show-web-inspector"), ("console", "ctrl+shift+j", "show-javascript-console"),
+            ("source", "ctrl+u", "show-page-source"), ("terminal", "ctrl+shift+grave", "open-terminal"))
+
+    def stub_after(command, t, what):
+        return logged(lambda e: e["event"] == "stub" and e["detail"]["command"] == command, what, after=t)
+
+    def shortcut_keys(st, wid, what):
+        arr, items = open_menu_at(st, wid, "Help", what)
+        r = (items or {}).get("item-keyboard-shortcuts", {}).get("rect")
+        if not (arr and r and popup_opened("shortcuts", click_at(wid, r), what)):
+            return None
+        got = popup_rects(st, what) or {}
+        rows = sorted(((k[len("shortcut-page-"):], (i.get("rect") or [0, 0])[1]) for k, i in got.items()
+                       if isinstance(k, str) and k.startswith("shortcut-page-") and i.get("visible") is True), key=lambda r: r[1])
+        t = time.time()
+        xdo("key", "Escape")
+        popup_closed(t, f"the shortcuts closed ({what})")
+        return [(c, (got.get(f"shortcut-key-page-{c}") or {}).get("text")) for c, _ in rows]
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and handled(st, "pane", {"type": "select", "row": "e2"})
+                and logged(loaded("e1"), "Q to load")):
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, "600", "450", "click", "1")
+        if not logged(is_event("view-clicked", page="e1"), "the click on Q", after=t):
+            return
+        # 1. Off.
+        seen["off state"] = menus_state_now()
+        arr, items = open_menu(st, wid, "Develop off")
+        seen["off top"] = items
+        if arr:
+            t = time.time()
+            xdo("key", "Escape")
+            popup_closed(t, "Develop off")
+        seen["off shortcuts"] = shortcut_keys(st, wid, "Develop off")
+        xdo("mousemove", "--window", wid, "600", "450", "click", "1")
+        for name, key, command in keys:
+            t = time.time()
+            xdo("key", key)
+            seen[f"off {name}"] = logged(lambda e, c=command: e["event"] == "command-inert" and e["detail"]["command"] == c,
+                                         f"{key} doing nothing, Develop off", after=t)
+        t = time.time()
+        st.send("popup", {"type": "command", "command": "empty-caches"})
+        seen["off popup"] = logged(lambda e: e["event"] == "popup-message" and "EmptyCaches" in e["detail"]["message"],
+                                   "the popup's empty-caches handled", after=t)
+        watch_on(t, 0.5)  # the subject: no stub from any of it
+        seen["off stubs"] = [e["detail"] for e in events(CURRENT["log"]) if e["event"] == "stub"]
+        # 2. On.
+        t = time.time()
+        if not settings_step(st, {"type": "develop", "on": True}):
+            return
+        seen["on menus"] = logged(lambda e: e["event"] == "menus" and e["detail"].get("develop") is True,
+                                  "the menus told Develop is on", after=t)
+        seen["on state"] = menus_state_now()
+        arr, top = open_menu(st, wid, "Develop on")
+        seen["on top"] = top
+        if not arr:
+            return
+        place, dev = menu_go(st, wid, top, "submenu-develop", "Develop", "Develop, by a click")
+        seen["develop"] = (place, dev)
+        place, agents = menu_go(st, wid, dev, "submenu-user-agent", "User Agent", "User Agent, by a click")
+        seen["agents"] = (place, agents)
+        place, back = menu_go(st, wid, agents, "back", "Develop", "back from User Agent")
+        seen["back"] = (place, back)
+        seen["back focus"] = menu_focused(back)
+        r = ((back or {}).get("item-empty-caches") or {}).get("rect")
+        if r:
+            t = click_at(wid, r)
+            seen["empty caches"] = stub_after("empty-caches", t, "Empty Caches' stub")
+            seen["empty closed"] = popup_closed(t, "by the click on Empty Caches")
+        seen["on shortcuts"] = shortcut_keys(st, wid, "Develop on")
+        xdo("mousemove", "--window", wid, "600", "450", "click", "1")
+        for name, key, command in keys:
+            t = time.time()
+            xdo("key", key)
+            seen[f"on {name}"] = stub_after(command, t, f"{key}'s stub, Develop on")
+        # 3. The launcher.
+        t = time.time()
+        xdo("key", "ctrl+t")
+        if not logged(lambda e: e["event"] == "launcher-ready", "the launcher ready", after=t):
+            return
+        seen["launcher state"] = menus_state_now()
+        arr, top = open_menu(st, wid, "the launcher")
+        if arr:
+            seen["launcher develop"] = menu_go(st, wid, top, "submenu-develop", "Develop", "Develop on the launcher")
+            t = time.time()
+            xdo("key", "Escape")
+            xdo("key", "Escape")
+            popup_closed(t, "the launcher's menu")
+        t = time.time()
+        xdo("key", "ctrl+shift+i")
+        seen["launcher inert"] = logged(lambda e: e["event"] == "command-inert" and e["detail"]["command"] == "show-web-inspector",
+                                        "Ctrl+Shift+I doing nothing on the launcher", after=t)
+        # 4. File's New Document and Open File….
+        for command in ("new-document", "open-file"):
+            arr, file = open_menu_at(st, wid, "File", f"File, for {command}")
+            r = ((file or {}).get(f"item-{command}") or {}).get("rect")
+            if r:
+                t = click_at(wid, r)
+                seen[command] = stub_after(command, t, f"{command}'s stub")
+                popup_closed(t, f"by the click on {command}")
+        watch_on(time.time(), 0.3)
+        seen["end"] = time.time()
+
+    steps_run(None, drive, data_dir=data)
+    ev = events(CURRENT["log"])
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    develop = {"show-web-inspector", "show-javascript-console", "show-page-source", "empty-caches", "disable-caches",
+               "open-terminal"} | {f"user-agent-{a}" for a in USER_AGENTS}
+    kind, enabled = seen.get("off state") or (set(), set())
+    check(f"{label}: off by default: every Develop item is for no kind and greyed (the menus' state)",
+          bool(kind) and not (develop & kind) and not (develop & enabled), sorted(develop & (kind | enabled)))
+    off_top = menu_rows(seen.get("off top"))[0]
+    check(f"{label}: ... the ☰ menu's top level has no Develop row",
+          bool(off_top) and "submenu-develop" not in off_top and "submenu-history" in off_top, off_top)
+    check(f"{label}: ... Keyboard Shortcuts lists no Develop key", seen.get("off shortcuts") == SHORTCUT_PAGE_KEYS,
+          seen.get("off shortcuts"))
+    for name, key, _ in keys:
+        check(f"{label}: ... {key} reaches the browser after the page and does nothing", bool(seen.get(f"off {name}")))
+    check(f"{label}: ... a popup message naming a Develop item runs nothing, and no stub ran while off",
+          bool(seen.get("off popup")) and seen.get("off stubs") == [], seen.get("off stubs"))
+    kind, enabled = seen.get("on state") or (set(), set())
+    check(f"{label}: on: every Develop item is for a web page, and applies",
+          bool(seen.get("on menus")) and develop <= kind and develop <= enabled, sorted(develop - (kind & enabled)))
+    on_top = menu_rows(seen.get("on top"))[0]
+    check(f"{label}: ... the ☰ menu's top level shows Develop, between History and Window",
+          "submenu-develop" in on_top and on_top.index("submenu-history") < on_top.index("submenu-develop") < on_top.index("submenu-window"),
+          on_top)
+    state = seen.get("on state") or (set(), set())
+    place, dev = seen.get("develop") or (None, None)
+    ok, what = menu_level_ok(dev, place, "Develop", state)
+    check(f"{label}: ... a click opens Develop: the inspector items, the caches', the User Agent's row and Open Terminal, "
+          "as tall as its rows, unscrolled", ok and what["groups"] == [["back", "item-show-web-inspector", "item-show-javascript-console",
+                                                                        "item-show-page-source"], ["item-empty-caches", "item-disable-caches"],
+                                                                       ["submenu-user-agent"], ["item-open-terminal"]], what)
+    dkeys = {c: ((dev or {}).get(f"key-{c}") or {}).get("text") for c in ("show-web-inspector", "show-javascript-console",
+                                                                         "show-page-source", "open-terminal")}
+    check(f"{label}: ... each with its key", dkeys == {c: MENU_KEYS[c] for c in dkeys}, dkeys)
+    disable = (dev or {}).get("item-disable-caches") or {}
+    check(f"{label}: ... Disable Caches carries its mark, unchecked (nothing sets it yet: T14)",
+          disable.get("role") == "menuitemcheckbox" and disable.get("ariachecked") == "false", disable)
+    ua = (dev or {}).get("submenu-user-agent") or {}
+    check(f"{label}: ... the User Agent's row opens a menu", ua.get("haspopup") == "menu", ua)
+    place, agents = seen.get("agents") or (None, None)
+    ok, what = menu_level_ok(agents, place, "User Agent", state)
+    check(f"{label}: the User Agent's row opens its own level: its header and its seven, as tall as its rows", ok, what)
+    marks = [((agents or {}).get(f"item-user-agent-{a}") or {}).get("ariachecked") for a in USER_AGENTS]
+    roles = {((agents or {}).get(f"item-user-agent-{a}") or {}).get("role") for a in USER_AGENTS}
+    check(f"{label}: ... each a menuitemcheckbox, Default the one checked (nothing changes it yet: T15)",
+          roles == {"menuitemcheckbox"} and marks == ["true"] + ["false"] * 6, (roles, marks))
+    hdr = (agents or {}).get("back") or {}
+    check(f"{label}: ... its header goes back from User Agent", hdr.get("label") == "Back from User Agent", hdr)
+    place, back = seen.get("back") or (None, None)
+    ok, what = menu_level_ok(back, place, "Develop", state)
+    check(f"{label}: ... to Develop, the keyboard on the User Agent's row", ok and seen.get("back focus") in (None, "submenu-user-agent"),
+          (what, seen.get("back focus")))
+    check(f"{label}: a real click on Empty Caches runs its stub (T14) and closes the menu",
+          (seen.get("empty caches") or {}).get("detail", {}).get("task") == "T14" and bool(seen.get("empty closed")),
+          seen.get("empty caches"))
+    want = SHORTCUT_PAGE_KEYS[:-2] + SHORTCUT_DEVELOP_KEYS + SHORTCUT_PAGE_KEYS[-2:]
+    check(f"{label}: Keyboard Shortcuts lists the Develop keys while it is on", seen.get("on shortcuts") == want,
+          seen.get("on shortcuts"))
+    tasks = {"inspector": "T13", "console": "T13", "source": "T13", "terminal": "T12"}
+    for name, key, _ in keys:
+        got = (seen.get(f"on {name}") or {}).get("detail") or {}
+        check(f"{label}: on, {key} reaches its stub ({tasks[name]})", got.get("task") == tasks[name], got)
+    lk, le = seen.get("launcher state") or (set(), set())
+    inspect = {"show-web-inspector", "show-javascript-console", "show-page-source"}
+    check(f"{label}: on the launcher, the inspector items are for no kind (D220: web pages only), the rest apply",
+          not (inspect & lk) and (develop - inspect) <= le, (sorted(inspect & lk), sorted((develop - inspect) - le)))
+    _, ldev = seen.get("launcher develop") or (None, None)
+    lrows = menu_rows(ldev)[0]
+    check(f"{label}: ... the ☰ menu's Develop leaves them out",
+          lrows == ["back", "item-empty-caches", "item-disable-caches", "submenu-user-agent", "item-open-terminal"], lrows)
+    check(f"{label}: ... and Ctrl+Shift+I does nothing there", bool(seen.get("launcher inert")))
+    for command in ("new-document", "open-file"):
+        got = (seen.get(command) or {}).get("detail") or {}
+        check(f"{label}: File's {command} runs its stub (T16) by a real click", got.get("task") == "T16", got)
+    stubs = [e["detail"]["command"] for e in ev if e["event"] == "stub"]
+    check(f"{label}: control: each stub ran once for each time it was asked",
+          sorted(stubs) == sorted(["empty-caches", "show-web-inspector", "show-javascript-console", "show-page-source",
+                                   "open-terminal", "new-document", "open-file"]), stubs)
+
+
 def scenario_menu_markdown():
     """The ☰ menu shows only the items for the active page's kind (the
     Human, 2026-12-05), by the rule the Mac's menu bar greys by
@@ -21130,7 +21415,8 @@ def scenario_clear_browsing_data():
 # lists them, in the commands' order (D166, G16): the bindings' own keys,
 # checked here against the keys the D166 table gives.
 SHORTCUT_PAGE_KEYS = [
-    ("settings", "Ctrl+,"), ("quit", "Ctrl+Q"), ("new-row", "Ctrl+T"), ("reopen-closed-row", "Ctrl+Shift+T"), ("open-address", "Ctrl+L"), ("close-row", "Ctrl+W"),
+    ("settings", "Ctrl+,"), ("quit", "Ctrl+Q"), ("new-row", "Ctrl+T"), ("reopen-closed-row", "Ctrl+Shift+T"), ("open-file", "Ctrl+O"),
+    ("open-address", "Ctrl+L"), ("close-row", "Ctrl+W"),
     ("save-as", "Ctrl+S"), ("print", "Ctrl+P"), ("find", "Ctrl+F"), ("find-next", "Ctrl+G"), ("find-previous", "Ctrl+Shift+G"),
     ("toggle-rows", "Ctrl+Shift+L"), ("show-downloads", "Ctrl+J"), ("reload", "Ctrl+R"), ("stop", "Esc"),
     ("zoom-in", "Ctrl++"), ("zoom-out", "Ctrl+-"), ("actual-size", "Ctrl+0"), ("toggle-preview", "Ctrl+Shift+P"),
@@ -21139,10 +21425,15 @@ SHORTCUT_PAGE_KEYS = [
     ("toggle-favorite", "Ctrl+D"), ("toggle-lane-favorite", "Ctrl+Shift+D"), ("next-row", "Ctrl+Tab or Ctrl+Page Down"),
     ("previous-row", "Ctrl+Shift+Tab or Ctrl+Page Up"),
 ]
+# The Develop menu's keys, listed only while Show Develop menu is on
+# (D289), after Clear Browsing Data…'s place (it has none), in a page.
+SHORTCUT_DEVELOP_KEYS = [("show-web-inspector", "Ctrl+Shift+I"), ("show-javascript-console", "Ctrl+Shift+J"),
+                         ("show-page-source", "Ctrl+U"), ("open-terminal", "Ctrl+Shift+~")]
 # In a terminal on Linux only the way out reaches Mako (G33).
 SHORTCUT_TERMINAL_KEYS = [("next-row", "Ctrl+Page Down"), ("previous-row", "Ctrl+Page Up")]
 # Home is among them (d097dd6): while home is an address it opens it there.
-SHORTCUT_LAUNCHER = ["settings", "quit", "new-row", "reopen-closed-row", "open-address", "close-row", "toggle-rows", "show-downloads",
+SHORTCUT_LAUNCHER = ["settings", "quit", "new-row", "reopen-closed-row", "open-file", "open-address", "close-row", "toggle-rows",
+                     "show-downloads",
                      "home", "show-history", "show-favorites", "next-row", "previous-row"]
 
 
@@ -47123,6 +47414,7 @@ SCENARIOS = {
     "bar-buttons": scenario_bar_buttons,
     "bar-order": scenario_bar_order,
     "menu": scenario_menu,
+    "develop-menu": scenario_develop_menu,
     "menu-markdown": scenario_menu_markdown,
     "menu-full-screen": scenario_menu_full_screen,
     "clear-browsing-data": scenario_clear_browsing_data,

@@ -43,6 +43,9 @@ section { height: 100%; overflow-y: auto; }
 .item:disabled { color: var(--muted); opacity: 0.55; }
 .item .more { color: var(--muted); }
 .item.header { font-weight: 600; gap: 8px; }
+/* An item's mark (Disable Caches, the User Agent's): a check, or the
+   empty room for one, before its title. */
+.item .mark { flex: none; width: 12px; margin-right: -8px; text-align: center; }
 .separator { height: 9px; padding: 4px 0; }
 .separator::after { content: ""; display: block; height: 1px; background: var(--line); }
 
@@ -110,7 +113,13 @@ td .first { color: var(--muted); font-size: 12px; margin-left: 6px; }
   // of items with a line between each two. Each item is a button naming
   // its command (data-mako "item-<command>"), with its title and its key
   // (data-mako "key-<command>"), disabled (greyed) where it doesn't apply
-  // now. Rust sends only the items for the active viewer's kind. The row with the keyboard is kept across a new
+  // now; an item with a mark (`checked`: Disable Caches, the User Agent's)
+  // is a menuitemcheckbox, aria-checked, a ✓ before its title when
+  // checked. A row naming a submenu of its submenu (`submenu`: Develop's
+  // User Agent) opens it as the top level's rows open theirs (data-mako
+  // "submenu-<title in lower case, a hyphen for each space>"), and that
+  // submenu's header goes back to the submenu it is in (`parent`), as Left
+  // and Escape do there. Rust sends only the items for the active viewer's kind. The row with the keyboard is kept across a new
   // state of the same level (the items follow the active viewer while the
   // menu is open); a change of level asked here (`go`) says where the
   // keyboard goes once Rust sends that level (`want`); a state pushed for
@@ -118,7 +127,10 @@ td .first { color: var(--muted); font-size: 12px; margin-left: 6px; }
   // popup hiding replaces or drops it.
   let level = null;
   let want = null;
-  const lower = (title) => title.toLowerCase();
+  let submenus = [];
+  const lower = (title) => title.toLowerCase().replace(/ /g, "-");
+  // The level a submenu's header, Left and Escape go back to.
+  const parentOf = (title) => (submenus.find((s) => s.title === title) || {}).parent ?? null;
 
   function menuRow(mako, title, key, extra) {
     const b = document.createElement("button");
@@ -153,17 +165,41 @@ td .first { color: var(--muted); font-size: 12px; margin-left: 6px; }
   }
 
   function command(entry) {
-    const b = menuRow(`item-${entry.command}`, entry.title, entry.key);
+    const b = menuRow(`item-${entry.command}`, entry.title, entry.key, entry.checked === null ? null : (b) => {
+      b.setAttribute("role", "menuitemcheckbox");
+      b.setAttribute("aria-checked", String(entry.checked));
+      const mark = document.createElement("span");
+      mark.className = "mark";
+      mark.setAttribute("aria-hidden", "true");
+      mark.textContent = entry.checked ? "✓" : "";
+      b.prepend(mark);
+    });
     b.disabled = !entry.enabled;
     b.addEventListener("click", () => { if (!b.disabled) send({ type: "command", command: entry.command }); });
     return b;
   }
 
+  // A row that opens the submenu `title`, a › at its end.
+  function opener(title) {
+    return menuRow(`submenu-${lower(title)}`, title, null, (b) => {
+      b.setAttribute("aria-haspopup", "menu");
+      b.dataset.submenu = title;
+      const arrow = document.createElement("span");
+      arrow.className = "more";
+      arrow.setAttribute("aria-hidden", "true");
+      arrow.textContent = "›";
+      b.append(arrow);
+      b.addEventListener("click", () => go(title, "click"));
+    });
+  }
+
   // Asks Rust for a level; `how` is "key" when the keyboard asked, so the
-  // submenu's first item gets it, as GTK's does.
+  // submenu's first item gets it, as GTK's does. Going back, the keyboard
+  // goes to the row of the submenu it came from.
   function go(to, how) {
     const from = level;
-    want = { level: to, focus: to === null ? (from === null ? null : `submenu-${lower(from)}`) : (how === "key" ? "first" : null) };
+    const back = from !== null && parentOf(from) === to;
+    want = { level: to, focus: back ? `submenu-${lower(from)}` : to === null ? null : (how === "key" ? "first" : null) };
     send({ type: "submenu", menu: to });
   }
 
@@ -172,6 +208,7 @@ td .first { color: var(--muted); font-size: 12px; margin-left: 6px; }
     const had = document.activeElement && document.activeElement.dataset.mako;
     const changed = state.level !== level;
     level = state.level;
+    submenus = state.submenus;
     menu.textContent = "";
     const sub = state.submenus.find((s) => s.title === level);
     if (sub) {
@@ -183,27 +220,17 @@ td .first { color: var(--muted); font-size: 12px; margin-left: 6px; }
         arrow.setAttribute("aria-hidden", "true");
         arrow.textContent = "‹";
         b.prepend(arrow);
-        b.addEventListener("click", () => go(null, "click"));
+        b.addEventListener("click", () => go(sub.parent, "click"));
       }));
       sub.groups.forEach((group, i) => {
         if (i > 0) menu.append(separator());
-        for (const entry of group) menu.append(command(entry));
+        for (const entry of group) menu.append(entry.submenu ? opener(entry.submenu) : command(entry));
       });
     } else {
-      for (const s of state.submenus) {
-        menu.append(menuRow(`submenu-${lower(s.title)}`, s.title, null, (b) => {
-          b.setAttribute("aria-haspopup", "menu");
-          b.dataset.submenu = s.title;
-          const arrow = document.createElement("span");
-          arrow.className = "more";
-          arrow.setAttribute("aria-hidden", "true");
-          arrow.textContent = "›";
-          b.append(arrow);
-          b.addEventListener("click", () => go(s.title, "click"));
-        }));
-      }
+      const top = state.submenus.filter((s) => s.parent === null);
+      for (const s of top) menu.append(opener(s.title));
       state.items.forEach((group, i) => {
-        if (i > 0 || state.submenus.length) menu.append(separator());
+        if (i > 0 || top.length) menu.append(separator());
         for (const entry of group) menu.append(command(entry));
       });
     }
@@ -235,10 +262,10 @@ td .first { color: var(--muted); font-size: 12px; margin-left: 6px; }
       case "Home": to(0); break;
       case "End": to(list.length - 1); break;
       case "ArrowRight": if (here && here.dataset.submenu) go(here.dataset.submenu, "key"); break;
-      case "ArrowLeft": if (level !== null) go(null, "key"); break;
+      case "ArrowLeft": if (level !== null) go(parentOf(level), "key"); break;
       case "Enter": case " ":
         if (here && here.dataset.submenu) go(here.dataset.submenu, "key");
-        else if (here && here.dataset.mako === "back") go(null, "key");
+        else if (here && here.dataset.mako === "back") go(parentOf(level), "key");
         else if (here) here.click();
         break;
       case "Tab": break;
@@ -347,12 +374,12 @@ td .first { color: var(--muted); font-size: 12px; margin-left: 6px; }
   };
 
   // Escape closes whichever is shown, but in a submenu of the menu, where
-  // it goes back to the top level, as in GTK's. In the panels Tab and
+  // it goes back to the level it is in, as in GTK's. In the panels Tab and
   // Shift+Tab go round their controls and stay inside, as in a popover.
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       e.preventDefault();
-      if (kind === "menu" && level !== null) go(null, "key");
+      if (kind === "menu" && level !== null) go(parentOf(level), "key");
       else send({ type: "close" });
       return;
     }
