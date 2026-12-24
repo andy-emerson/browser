@@ -5310,6 +5310,7 @@ impl Browser {
             M::Zoom { level } => self.change_settings(ui::Settings { zoom: level, ..self.ui.settings.clone() }),
             M::Appearance { appearance } => self.change_settings(ui::Settings { appearance, ..self.ui.settings.clone() }),
             M::OptionAsMeta { on } => self.change_settings(ui::Settings { option_as_meta: on, ..self.ui.settings.clone() }),
+            M::Develop { on } => self.change_settings(ui::Settings { develop: on, ..self.ui.settings.clone() }),
             M::Shell { path } => match settings_shell(&path) {
                 Ok(shell) => self.change_settings(ui::Settings { shell: shell.unwrap_or_default(), ..self.ui.settings.clone() }),
                 Err(why) => {
@@ -5373,7 +5374,8 @@ live, "The settings" in `ui.md`), the terminals are told a new
 Option key, and a new font or size (`tell_terminal_font`), and the file is written (`ui::SettingsFile::save`, logged as
 `settings-saved`, or `settings-save-failed` with the pane told once, as a
 failed save of the navigator is). The bar and the menus follow, since
-Home and Actual Size depend on the settings (`push_bar`). It returns
+Home and Actual Size depend on the settings, and the Develop menu is in
+the menus only while Show Develop menu is on (`push_bar`). It returns
 whether it ended the web pages (below), which applied what is shown.
 
 A change of the trust switch's members is given to `Maker` (`links`) and
@@ -5652,6 +5654,7 @@ impl Browser {
             appearance: s.appearance,
             option_as_meta: s.option_as_meta,
             shows_option_as_meta: ui::SYSTEM == ui::System::Mac,
+            develop: s.develop,
             shell: s.shell.clone(),
             terminal_font: s.terminal_font.clone(),
             terminal_fonts: self.terminal_fonts.clone(),
@@ -5678,7 +5681,8 @@ impl Browser {
             "settings",
             {
                 "open": open, "home": state.home, "downloads": state.downloads, "zoom": state.zoom,
-                "appearance": state.appearance, "option_as_meta": state.option_as_meta, "lists_updated": state.lists_updated,
+                "appearance": state.appearance, "option_as_meta": state.option_as_meta, "develop": state.develop,
+                "lists_updated": state.lists_updated,
                 "shell": state.shell, "terminal_font": state.terminal_font, "terminal_fonts": state.terminal_fonts,
                 "terminal_font_size": state.terminal_font_size,
                 "checking": state.checking, "notice": state.notice, "trust": state.trust,

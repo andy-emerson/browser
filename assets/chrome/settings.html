@@ -9,15 +9,17 @@
    window (ui.md, settings_size). The window's title bar says Settings,
    so the page has no heading of its own. A row of tabs at its top
    (the Human, 2026-12-05), General and Trust, shows one panel at a time:
-   General holds the General and Terminal groups, Trust the Trust and
+   General holds the General, Terminal and Develop groups (Terminal shown
+   only while Show Develop menu is on, D289), Trust the Trust and
    Block lists groups, each group under a small label. Its sizes are
    ui.md's: the tab row SETTINGS_TABS (8 above a 26-high tab in 2 of
    the control's grey all round), then SETTINGS_PADDING above and below
    the panel, each group's label SETTINGS_HEADING, each setting's
    row SETTINGS_ROW, the block lists' SETTINGS_LISTS_ROW (the Trust
    group's note, At launch and each of its members a SETTINGS_ROW too);
-   the window is as tall as the tab row and the taller panel, so either fits without
-   scrolling and choosing a tab never changes the window's size. A
+   the window is as tall as the tab row and the taller panel, General's
+   measured with Terminal shown, so either fits without scrolling and
+   neither choosing a tab nor showing Terminal changes the window's size. A
    notice makes its row taller, and the panel then scrolls. Greys only,
    in light and dark as the engine prefers (the Appearance setting, or
    the system's: ui.md, "The appearance"); the familiar form controls, with
@@ -126,8 +128,9 @@ button:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid 
   </div>
   <!-- The terminal's: its Shell, as a full path, and its
        Font, the family's list and the size's on one row; Option as Meta
-       is the Mac's only, its row hidden elsewhere. -->
-  <div class="group" role="group" aria-labelledby="terminal-head">
+       is the Mac's only, its row hidden elsewhere. The group shows only
+       while Show Develop menu is on (D289). -->
+  <div class="group" id="terminal-group" role="group" aria-labelledby="terminal-head" hidden>
   <div class="group-head" id="terminal-head">Terminal</div>
   <div class="setting">
     <label class="name" for="shell">Shell</label>
@@ -148,6 +151,16 @@ button:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid 
     <label class="name" for="option-as-meta">Option as Meta</label>
     <div class="control"><input id="option-as-meta" type="checkbox"
       title="Off, Option types characters, as in other Mac terminals."></div>
+  </div>
+  </div>
+  <!-- The Develop menu (D289): one toggle, not the Trusted and Secure
+       pair, which is for privacy and safety settings only (D291). -->
+  <div class="group" role="group" aria-labelledby="develop-head">
+  <div class="group-head" id="develop-head">Develop</div>
+  <div class="setting">
+    <label class="name" for="develop">Show Develop menu</label>
+    <div class="control"><input id="develop" type="checkbox"
+      title="The Develop menu: the Web Inspector, the caches, the User Agent and Open Terminal. On, the Terminal settings show here too."></div>
   </div>
   </div>
   </div>
@@ -217,7 +230,7 @@ button:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid 
 (() => {
   const $ = (id) => document.getElementById(id);
   const send = (msg) => window.ipc.postMessage(JSON.stringify(msg));
-  const home = $("home"), zoom = $("zoom"), appearance = $("appearance"), meta = $("option-as-meta");
+  const home = $("home"), zoom = $("zoom"), appearance = $("appearance"), meta = $("option-as-meta"), develop = $("develop");
   const shell = $("shell"), family = $("terminal-font"), size = $("terminal-font-size");
   let state = null;
 
@@ -230,6 +243,7 @@ button:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid 
   zoom.addEventListener("change", () => send({ type: "zoom", level: Number(zoom.value) }));
   appearance.addEventListener("change", () => send({ type: "appearance", appearance: appearance.value }));
   meta.addEventListener("change", () => send({ type: "option-as-meta", on: meta.checked }));
+  develop.addEventListener("change", () => send({ type: "develop", on: develop.checked }));
   // The Shell goes to Rust as the Home address does, when the user is done
   // with it, where it is checked as a program this account can run; a
   // family or a size chosen goes at once. The family's list is the
@@ -382,6 +396,13 @@ button:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid 
       appearance.value = next.appearance;
       $("option-row").hidden = !next.showsOptionAsMeta;
       meta.checked = next.optionAsMeta;
+      // Terminal shows only while the Develop menu is on (D289). Hidden
+      // with the keyboard in it, the keyboard leaves it first, as a tab
+      // taken away does.
+      const terminal = $("terminal-group");
+      if (!next.develop && terminal.contains(document.activeElement)) document.activeElement.blur();
+      terminal.hidden = !next.develop;
+      develop.checked = next.develop;
       for (const [member, link] of next.trust) {
         const m = members.find((s) => s.dataset.member === member);
         if (m) m.value = link;

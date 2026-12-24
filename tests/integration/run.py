@@ -31414,11 +31414,12 @@ def scenario_no_page_icons():
 # beside navigator.toml: the Home address (empty for the launcher), the
 # Downloads folder (with Choose…, the system's folder chooser), the
 # Default zoom (T5's steps), Terminal: Shell, Font and its size (W1) and
-# Option as Meta (the Mac's only) and
+# Option as Meta (the Mac's only), shown only while Develop's Show
+# Develop menu (D289) is on, and
 # the block lists' Check for updates now with when they last updated. The
 # browser window's minimum width is 600 (D198). The events the scenarios
 # read:
-#   settings {open, home, downloads, zoom, option_as_meta, lists_updated,
+#   settings {open, home, downloads, zoom, option_as_meta, develop, lists_updated,
 #             shell, terminal_font, terminal_fonts, terminal_font_size,
 #             checking, notice, trust}  the state sent to the window's page,
 #                                       and whether the window is open;
@@ -31451,19 +31452,24 @@ SETTINGS_HOME = "http://localhost:8080/settings-home"
 # The alternative kept (M6 T20): a Settings gear, not on the bar.
 GEAR_ICON = ROOT / "assets" / "chrome" / "icons" / "gear-a.svg"
 # The Settings window's size (ui.md, settings_size): its row of tabs (38
-# px, the Human, 2026-12-05), then the taller of its two panels, Trust's:
-# 8 px above and below its two groups, each under a 28 px heading (M6
-# T35), Trust's note, At launch and its four members' rows, and the block
-# lists'. General's panel (General's four rows, then Terminal's Shell and
-# Font; its Option as Meta is the Mac's only) is shorter, so it shows
-# empty ground under it.
-SETTINGS_SIZE = (400, 38 + 8 + 2 * 28 + 6 * 44 + 56 + 8)
+# px, the Human, 2026-12-05), then the taller of its two panels, General's
+# measured with its Terminal group shown (D289, D242): 8 px above and
+# below its three groups, each under a 28 px heading (M6 T35), General's
+# four rows, Terminal's Shell and Font (its Option as Meta is the Mac's
+# only) and Develop's one. Trust's (its note, At launch and its four
+# members' rows, and the block lists') is shorter, and so is General's
+# with Terminal hidden, as it is until Show Develop menu is on: each
+# shows empty ground under it.
+SETTINGS_SIZE = (400, 38 + 8 + 3 * 28 + 7 * 44 + 8)
 # Its tabs, in order, and the groups each one's panel holds on Linux (M6
-# T35): each a role=group labelled by its heading's id.
+# T35): each a role=group labelled by its heading's id. Terminal's shows
+# only while Show Develop menu is on (D289; SETTINGS_SHOWN_GROUPS, the
+# groups shown with it off).
 SETTINGS_TABS = ("general", "trust")
-SETTINGS_TAB_GROUPS = {"general": (("general-head", "General"), ("terminal-head", "Terminal")),
+SETTINGS_TAB_GROUPS = {"general": (("general-head", "General"), ("terminal-head", "Terminal"), ("develop-head", "Develop")),
                        "trust": (("trust-head", "Trust"), ("lists-head", "Block lists"))}
 SETTINGS_GROUPS = SETTINGS_TAB_GROUPS["general"] + SETTINGS_TAB_GROUPS["trust"]
+SETTINGS_SHOWN_GROUPS = {t: tuple(g for g in gs if g[0] != "terminal-head") for t, gs in SETTINGS_TAB_GROUPS.items()}
 # Which group each of the window's elements sits in on Linux (M6 T35), by
 # the id of the heading that labels it (settings-rects' `group`, its
 # nearest role=group as the page is laid out, not as its text reads).
@@ -31473,7 +31479,8 @@ SETTINGS_MEMBERSHIP = {
     "select#appearance": "general-head",
     "div#option-row": "terminal-head", "div#terminal-head": "terminal-head", "input#option-as-meta": "terminal-head",
     "input#shell": "terminal-head", "p#shell-notice": "terminal-head", "select#terminal-font": "terminal-head",
-    "select#terminal-font-size": "terminal-head",
+    "select#terminal-font-size": "terminal-head", "div#terminal-group": "terminal-head",
+    "div#develop-head": "develop-head", "input#develop": "develop-head",
     "div#trust-head": "trust-head", "span#trust-note": "trust-head", "select#trust-blocking": "trust-head",
     "select#trust-site-data": "trust-head", "select#trust-history": "trust-head",
     "select#trust-address-passwords": "trust-head", "select#trust-at-launch": "trust-head",
@@ -31668,10 +31675,12 @@ def inside_all(items, names, place):
 
 
 # The window's controls and lines on Linux, by the tab whose panel holds
-# them (the Human, 2026-12-05).
+# them (the Human, 2026-12-05), with Show Develop menu off (D289): the
+# Terminal group's (SETTINGS_TERMINAL_CONTROLS) show only while it is on.
+SETTINGS_TERMINAL_CONTROLS = ("input#shell", "select#terminal-font", "select#terminal-font-size")
 SETTINGS_TAB_CONTROLS = {
     "general": ("input#home", "span#downloads-folder", "button#choose-downloads", "select#zoom", "select#appearance",
-                "input#shell", "select#terminal-font", "select#terminal-font-size"),
+                "input#develop"),
     "trust": ("span#trust-note", "select#trust-blocking", "select#trust-site-data", "select#trust-history",
               "select#trust-address-passwords", "select#trust-at-launch", "button#check-lists", "span#lists-updated"),
 }
@@ -31679,7 +31688,7 @@ SETTINGS_TAB_CONTROLS = {
 # then its panel's controls that take the keyboard, in the page's order.
 SETTINGS_TAB_ORDER = {
     "general": ("button#tab-general", "input#home", "button#choose-downloads", "select#zoom", "select#appearance",
-                "input#shell", "select#terminal-font", "select#terminal-font-size"),
+                "input#develop"),
     "trust": ("button#tab-trust", "select#trust-blocking", "select#trust-site-data", "select#trust-history",
               "select#trust-address-passwords", "select#trust-at-launch", "button#check-lists"),
 }
@@ -32142,14 +32151,18 @@ def scenario_settings():
     # Its groups (M6 T35): each labelled by a small heading, shown inside
     # the window above its rows, in order; Terminal's hidden on Linux.
     labelled = re.findall(r'role="group" aria-labelledby="([\w-]+)"', page)
-    check(f"{label}: its rows are in labelled groups (role=group, aria-labelledby): General, Terminal, Trust, Block lists",
-          labelled == ["general-head", "terminal-head", "trust-head", "lists-head"], labelled)
+    check(f"{label}: its rows are in labelled groups (role=group, aria-labelledby): General, Terminal, Develop, Trust, "
+          "Block lists", labelled == ["general-head", "terminal-head", "develop-head", "trust-head", "lists-head"], labelled)
+    check(f"{label}: Terminal's group isn't shown while Show Develop menu is off (D289), the default",
+          (items.get("div#terminal-group") or {}).get("visible") is False
+          and all((items.get(n) or {}).get("visible") is False for n in SETTINGS_TERMINAL_CONTROLS),
+          {n: items.get(n) for n in ("div#terminal-group",) + SETTINGS_TERMINAL_CONTROLS})
     for tab, shown in (("general", items), ("trust", trust_items)):
-        heads = [f"div#{h}" for h, _ in SETTINGS_TAB_GROUPS[tab]]
+        heads = [f"div#{h}" for h, _ in SETTINGS_SHOWN_GROUPS[tab]]
         for n, ok, r in inside_all(shown, heads, SETTINGS_PLACE):
             check(f"{label}: the group heading {n} is shown, inside the window, on the {tab.capitalize()} tab", ok, r)
-    orders = {"general": ["div#tabs", "div#general-head", "input#home", "select#appearance", "div#terminal-head",
-                          "input#shell", "select#terminal-font"],
+    orders = {"general": ["div#tabs", "div#general-head", "input#home", "select#appearance", "div#develop-head",
+                          "input#develop"],
               "trust": ["div#tabs", "div#trust-head", "span#trust-note", "select#trust-history",
                         "select#trust-at-launch", "div#lists-head", "button#check-lists"]}
     for tab, shown in (("general", items), ("trust", trust_items)):
@@ -32168,10 +32181,10 @@ def scenario_settings():
           heads == list(SETTINGS_GROUPS), heads)
     first = seen.get("first") or {}
     check(f"{label}: it starts at the defaults: home the launcher, zoom 1, the system's Downloads folder, Option off, "
-          "the account's shell, the system's monospace font at 13 points, "
+          "the account's shell, the system's monospace font at 13 points, the Develop menu off, "
           "every member of the trust switch following it, At launch as it was at quit",
           first.get("home") == "" and first.get("zoom") == 1.0 and first.get("downloads") == str(system_folder)
-          and first.get("option_as_meta") is False and first.get("trust") == TRUST_DEFAULTS
+          and first.get("option_as_meta") is False and first.get("develop") is False and first.get("trust") == TRUST_DEFAULTS
           and first.get("shell") == "" and first.get("terminal_font") == "" and first.get("terminal_font_size") == 13
           and first.get("trust_at_launch") == "as-quit", first)
     clear = "rgba(0, 0, 0, 0)"
@@ -32363,10 +32376,10 @@ def scenario_settings():
     # 7. A damaged value, and a navigator file holding the old settings page.
     bad = WORK / f"settings-bad-{time.time_ns()}"
     bad.mkdir()
-    # A current, version-4 file (the Human, 2026-12-04, Q1, D230), every key there: an
+    # A current, version-5 file (the Human, 2026-12-04, Q1, D230), every key there: an
     # older file is written again at launch, its damage set aside.
-    text = (f'version = 4\nhome = "{SETTINGS_HOME}"\ndownloads = ""\nzoom = 1.3\nappearance = "system"\n'
-            'option-as-meta = false\nshell = ""\nterminal-font = ""\nterminal-font-size = 13\n'
+    text = (f'version = 5\nhome = "{SETTINGS_HOME}"\ndownloads = ""\nzoom = 1.3\nappearance = "system"\n'
+            'option-as-meta = false\nshell = ""\nterminal-font = ""\nterminal-font-size = 13\ndevelop = false\n'
             'trust-at-launch = "as-quit"\n\n[trust]\nblocking = "follow-trust"\n'
             'history = "follow-trust"\nsite-data = "follow-trust"\naddress-passwords = "follow-trust"\n')
     (bad / "settings.toml").write_text(text)
@@ -33726,8 +33739,8 @@ def scenario_notice_launch_reads():
        couldn't be read (the other settings' problem).
     3. A version-1 settings.toml without trust-at-launch, kept trusted at
        quit: trusted (as at quit), no notice, and the file is written again
-       at once as version 4, trust-at-launch = "as-quit".
-    4. A version-4 settings.toml without trust-at-launch, kept trusted at
+       at once as version 5, trust-at-launch = "as-quit".
+    4. A version-5 settings.toml without trust-at-launch, kept trusted at
        quit: damage, so untrusted with the notice. A version-3 one, which
        required it too: untrusted, with the notice that asks (its buttons
        are older-settings')."""
@@ -33772,12 +33785,13 @@ def scenario_notice_launch_reads():
     v3 = 'version = 3\nhome = ""\ndownloads = ""\nzoom = 1.0\nappearance = "system"\noption-as-meta = false\n\n[trust]\n' \
          'address-passwords = "follow-trust"\nblocking = "follow-trust"\nhistory = "follow-trust"\n' \
          'site-data = "follow-trust"\n'
-    v4 = v3.replace("version = 3\n", "version = 4\n").replace(
-        'option-as-meta = false\n', 'option-as-meta = false\nshell = ""\nterminal-font = ""\nterminal-font-size = 13\n')
-    for version, name in [(1, "older"), (3, "version-3"), (4, "current")]:
+    v5 = v3.replace("version = 3\n", "version = 5\n").replace(
+        'option-as-meta = false\n',
+        'option-as-meta = false\nshell = ""\nterminal-font = ""\nterminal-font-size = 13\ndevelop = false\n')
+    for version, name in [(1, "older"), (3, "version-3"), (5, "current")]:
         run = {}
         data = WORK / f"notice-{name}-{time.time_ns()}"
-        text = {1: 'version = 1\nzoom = 1.5\n', 3: v3, 4: v4}[version]
+        text = {1: 'version = 1\nzoom = 1.5\n', 3: v3, 5: v5}[version]
         write_unread_launch(data, text)
 
         def run3(st, run=run):
@@ -33794,8 +33808,8 @@ def scenario_notice_launch_reads():
         if version == 1:
             check(f"{label}: a version-1 file without trust-at-launch launches as at quit (trusted), with no notice",
                   addr.get("trust") == "trusted" and added == [], (addr.get("trust"), added))
-            check(f"{label}: ... and is written again at once as version 4, its zoom kept, trust-at-launch as-quit",
-                  written.startswith("version = 4\n") and 'trust-at-launch = "as-quit"' in written and "zoom = 1.5" in written,
+            check(f"{label}: ... and is written again at once as version 5, its zoom kept, trust-at-launch as-quit",
+                  written.startswith("version = 5\n") and 'trust-at-launch = "as-quit"' in written and "zoom = 1.5" in written,
                   written)
         elif version == 3:
             # Version 3 required trust-at-launch (D230): its lack asks (the
@@ -33805,7 +33819,7 @@ def scenario_notice_launch_reads():
                   addr.get("trust") == "untrusted" and added == ["setting-missing"], (addr.get("trust"), added))
             check(f"{label}: ... and is left as it is until answered", written == text, written)
         else:
-            check(f"{label}: a version-4 file without trust-at-launch is damaged: untrusted, with the notice",
+            check(f"{label}: a version-5 file without trust-at-launch is damaged: untrusted, with the notice",
                   addr.get("trust") == "untrusted" and added == ["trust-at-launch"], (addr.get("trust"), added))
             check(f"{label}: ... and is left as it is", written == text, written)
 
@@ -33816,28 +33830,32 @@ def scenario_older_settings():
     earlier version that lacks a key its version required (D230's rule:
     for version 3, trust-at-launch and each [trust] member) launches the
     safe way, and a notice says what was missing, with the setting's own
-    choices; the answer is saved as version 4, and the next launch asks
-    nothing. A whole version-3 file is moved to version 4 silently.
+    choices; the answer is saved as version 5, and the next launch asks
+    nothing. A whole version-3 or version-4 file is moved to version 5
+    silently.
 
     1. Version 3 without trust-at-launch, trusted at quit: untrusted, the
        notice "A setting was missing" with Keep untrusted at launch and Use
        "as it was at quit". Each button, in a run of its own: the file is
-       written as version 4 with its answer; relaunched trusted at quit,
+       written as version 5 with its answer; relaunched trusted at quit,
        no notice, untrusted (Keep) or trusted (as it was at quit).
     2. Version 3 without the history member: it is "always-safer" and
        its notice offers Keep "Never record" and Follow the trust switch;
        Follow saves follow-trust.
-    2b. Unanswered, Zoom changed: version 4 is written with the question
+    2b. Unanswered, Zoom changed: version 5 is written with the question
        open (ask), and the next launch is untrusted with the notice again.
     2c. Two missing, History set in Settings: History is settled, At
        launch still asked at the next launch.
-    2d. A version-4 file whose ask is a string, not a list, beside
+    2d. A version-5 file whose ask is a string, not a list, beside
        trust-at-launch = "as-quit": every trust setting asked (five
        notices), untrusted, and the Sidebar says ask couldn't be read.
     2e. A bad At launch and its open question: both notices; answering
        the question takes the unread At launch notice away too.
     3. A whole version-3 file: trusted, as at quit, no notice, written
-       again as version 4."""
+       again as version 5.
+    4. A whole version-4 file (D289: before Show Develop menu): trusted,
+       as at quit, no notice, written again as version 5 with the Develop
+       menu off, the terminal's settings it held kept."""
     label = "older-settings"
     v3 = ('version = 3\nhome = ""\ndownloads = ""\nzoom = 1.0\nappearance = "system"\noption-as-meta = false\n'
           'trust-at-launch = "as-quit"\n\n[trust]\naddress-passwords = "follow-trust"\nblocking = "follow-trust"\n'
@@ -33889,8 +33907,8 @@ def scenario_older_settings():
             check(f"{label}: ... it says what it needs", "needs your choice for At launch" in ((run.get("notice") or {}).get("detail") or ""),
                   run.get("notice"))
         written = settings_file(data) or ""
-        check(f"{label}: {answer}: the answer is saved as version 4, trust-at-launch = \"{value}\"",
-              bool(run.get("saved")) and written.startswith("version = 4\n") and f'trust-at-launch = "{value}"\n' in written,
+        check(f"{label}: {answer}: the answer is saved as version 5, trust-at-launch = \"{value}\"",
+              bool(run.get("saved")) and written.startswith("version = 5\n") and f'trust-at-launch = "{value}"\n' in written,
               written)
         write_unread_launch(data, None)  # trusted at quit again
         trust2, added2, _ = launch(data, f"relaunched after {answer}")
@@ -33906,16 +33924,16 @@ def scenario_older_settings():
     check(f"{label}: ... its buttons are the setting's own: Keep “Never record”, Follow the trust switch",
           run.get("buttons") == ["Keep “Never record”", "Follow the trust switch"], run.get("buttons"))
     written = settings_file(data) or ""
-    check(f"{label}: ... Follow saves it following the switch, as version 4",
-          written.startswith("version = 4\n") and 'history = "follow-trust"\n' in written, written)
+    check(f"{label}: ... Follow saves it following the switch, as version 5",
+          written.startswith("version = 5\n") and 'history = "follow-trust"\n' in written, written)
 
     # 2b. No answer: another setting changed first keeps the question.
     data = WORK / f"older-unanswered-{time.time_ns()}"
     write_unread_launch(data, v3.replace('trust-at-launch = "as-quit"\n', ""))
     trust, added, run = launch(data, "unanswered, Zoom changed", setting={"type": "zoom", "level": 1.25})
     written = settings_file(data) or ""
-    check(f"{label}: unanswered, a Zoom change saves version 4 with the question still open (ask), untrusted at launch",
-          bool(run.get("saved")) and written.startswith("version = 4\n") and 'ask = ["trust-at-launch"]\n' in written
+    check(f"{label}: unanswered, a Zoom change saves version 5 with the question still open (ask), untrusted at launch",
+          bool(run.get("saved")) and written.startswith("version = 5\n") and 'ask = ["trust-at-launch"]\n' in written
           and 'trust-at-launch = "always-untrusted"\n' in written and "zoom = 1.25\n" in written, written)
     write_unread_launch(data, None)  # trusted at quit again
     trust2, added2, _ = launch(data, "relaunched unanswered")
@@ -33939,11 +33957,12 @@ def scenario_older_settings():
 
     # 2d. A damaged ask (a string, not a list) beside a file saying as-quit:
     # every trust setting asked, untrusted, and the damage said.
-    v4 = (v3.replace("version = 3\n", "version = 4\n")
-          .replace('option-as-meta = false\n', 'option-as-meta = false\nshell = ""\nterminal-font = ""\nterminal-font-size = 13\n')
+    v5 = (v3.replace("version = 3\n", "version = 5\n")
+          .replace('option-as-meta = false\n',
+                   'option-as-meta = false\nshell = ""\nterminal-font = ""\nterminal-font-size = 13\ndevelop = false\n')
           .replace('trust-at-launch = "as-quit"\n', 'trust-at-launch = "as-quit"\nask = "trust-at-launch"\n'))
     data = WORK / f"older-damaged-ask-{time.time_ns()}"
-    write_unread_launch(data, v4)
+    write_unread_launch(data, v5)
     trust, added, _ = launch(data, "a damaged ask")
     panes = [e["detail"].get("notice") or "" for e in events(CURRENT["log"]) if e["event"] == "pane"]
     check(f"{label}: a damaged ask asks every trust setting (At launch and the four members), untrusted, though the "
@@ -33956,7 +33975,7 @@ def scenario_older_settings():
     # 2e. A bad At launch too (hand-edited): both notices; the question's
     # answer settles the launch's unread notice as well.
     data = WORK / f"older-two-notices-{time.time_ns()}"
-    write_unread_launch(data, v4.replace('ask = "trust-at-launch"', 'ask = ["trust-at-launch"]')
+    write_unread_launch(data, v5.replace('ask = "trust-at-launch"', 'ask = ["trust-at-launch"]')
                         .replace('trust-at-launch = "as-quit"', 'trust-at-launch = "sometimes"'))
     both = {}
 
@@ -33983,8 +34002,24 @@ def scenario_older_settings():
     written = settings_file(data) or ""
     check(f"{label}: a whole version-3 file launches as at quit (trusted), with no notice",
           trust == "trusted" and added == [], (trust, added))
-    check(f"{label}: ... and is written again at once as version 4, the terminal's settings at their defaults",
-          written.startswith("version = 4\n") and 'shell = ""\n' in written and "terminal-font-size = 13\n" in written, written)
+    check(f"{label}: ... and is written again at once as version 5, the terminal's settings at their defaults",
+          written.startswith("version = 5\n") and 'shell = ""\n' in written and "terminal-font-size = 13\n" in written
+          and "develop = false\n" in written, written)
+
+    # 4. A whole version-4 file, as the browser before Show Develop menu
+    # wrote it: the Develop menu off, nothing asked (D289: no special case).
+    v4 = (v3.replace("version = 3\n", "version = 4\n")
+          .replace('option-as-meta = false\n',
+                   'option-as-meta = false\nshell = "/bin/sh"\nterminal-font = ""\nterminal-font-size = 20\n'))
+    data = WORK / f"older-whole-v4-{time.time_ns()}"
+    write_unread_launch(data, v4)
+    trust, added, _ = launch(data, "a whole version-4 file")
+    written = settings_file(data) or ""
+    check(f"{label}: a whole version-4 file launches as at quit (trusted), with no notice",
+          trust == "trusted" and added == [], (trust, added))
+    check(f"{label}: ... and is written again at once as version 5, the Develop menu off, its terminal settings kept",
+          written.startswith("version = 5\n") and "develop = false\n" in written and 'shell = "/bin/sh"\n' in written
+          and "terminal-font-size = 20\n" in written, written)
 
 
 def terminal_options(st, what):
@@ -34063,8 +34098,8 @@ def scenario_launcher_shell():
     data = WORK / f"launcher-shell-{time.time_ns()}"
     data.mkdir()
     (data / "settings.toml").write_text(
-        'version = 4\nhome = ""\ndownloads = ""\nzoom = 1.0\nappearance = "system"\noption-as-meta = false\n'
-        'shell = "/bin/fsh"\nterminal-font = ""\nterminal-font-size = 13\n'
+        'version = 5\nhome = ""\ndownloads = ""\nzoom = 1.0\nappearance = "system"\noption-as-meta = false\n'
+        'shell = "/bin/fsh"\nterminal-font = ""\nterminal-font-size = 13\ndevelop = false\n'
         'trust-at-launch = "as-quit"\n\n[trust]\naddress-passwords = "follow-trust"\nblocking = "follow-trust"\n'
         'history = "follow-trust"\nsite-data = "follow-trust"\n')
     missing = {}
@@ -34079,9 +34114,12 @@ def scenario_launcher_shell():
 
 def scenario_terminal_settings():
     """Settings › General › Terminal's Shell,
-    Font and its size, in settings.toml version 4.
+    Font and its size, in settings.toml version 5.
 
-    1. A settings.toml (version 4) naming a copy of /bin/sh, under a name
+    0. The Terminal group shows only while Show Develop menu is on
+       (D289): with the file's develop = false it is hidden in Settings,
+       and Develop turned on first shows it, inside the window.
+    1. A settings.toml (version 5) naming a copy of /bin/sh, under a name
        of its own with a space in it, as the Shell, Liberation Mono and 20
        points: Settings lists the installed monospace families
        (fontconfig's, through pango); a new terminal runs that copy as a
@@ -34094,9 +34132,10 @@ def scenario_terminal_settings():
     2. The Settings window refuses a Shell that isn't a program the account
        can run (a file without its execute bit) or isn't a full path, says
        why, and keeps the old one; a good one is taken and saved.
-    3. A settings.toml whose Shell isn't there: a new terminal runs the
-       account's shell (a command's output comes back), with a notice
-       naming the setting and the shell run instead."""
+    3. A settings.toml whose Shell isn't there, the Develop menu off: a
+       new terminal runs the account's shell (a command's output comes
+       back), with a notice naming the setting and the shell run instead:
+       the terminal's settings apply while their group is hidden."""
     label = "terminal-settings"
     data = WORK / f"terminal-settings-{time.time_ns()}"
     data.mkdir()
@@ -34112,8 +34151,9 @@ def scenario_terminal_settings():
     plain.chmod(0o644)
 
     def settings_text(shell, family, size):
-        return (f'version = 4\nhome = ""\ndownloads = ""\nzoom = 1.0\nappearance = "system"\noption-as-meta = false\n'
+        return (f'version = 5\nhome = ""\ndownloads = ""\nzoom = 1.0\nappearance = "system"\noption-as-meta = false\n'
                 f'shell = {json.dumps(shell)}\nterminal-font = {json.dumps(family)}\nterminal-font-size = {size}\n'
+                'develop = false\n'
                 'trust-at-launch = "as-quit"\n\n[trust]\naddress-passwords = "follow-trust"\nblocking = "follow-trust"\n'
                 'history = "follow-trust"\nsite-data = "follow-trust"\n')
     first = settings_text(str(script), "Liberation Mono", 20)
@@ -34128,6 +34168,16 @@ def scenario_terminal_settings():
         seen["state"] = seen["open"] and settings_state(t, lambda d: d.get("open") is True, "the state as it opens")
         if not seen["open"]:
             return
+        # 0. The Terminal group, hidden until Develop is on (D289).
+        seen["hidden"] = settings_items(st, "Develop off")
+        t = time.time()
+        if not settings_step(st, {"type": "develop", "on": True}):
+            return
+        seen["develop"] = settings_state(t, lambda d: d.get("develop") is True, "Develop on")
+        reads = iter(range(10 ** 6))
+        seen["shown"] = shows(lambda: settings_items(st, f"Develop on {next(reads)}"),
+                              lambda v: ((v or {}).get("input#shell") or {}).get("visible") is True,
+                              "the Terminal group shown")
         t = time.time()
         xdo("key", "Escape")
         if not settings_closed(t, "by Escape"):
@@ -34161,6 +34211,14 @@ def scenario_terminal_settings():
 
     steps_run(None, run1, data_dir=data)
     ev = events(CURRENT["log"])
+    hidden, shown = seen.get("hidden") or {}, seen.get("shown") or {}
+    terminal = ("div#terminal-group",) + SETTINGS_TERMINAL_CONTROLS
+    check(f"{label}: with the Develop menu off, Settings doesn't show the Terminal group (D289)",
+          bool(hidden) and all((hidden.get(n) or {}).get("visible") is False for n in terminal),
+          {n: hidden.get(n) for n in terminal})
+    check(f"{label}: ... Develop turned on shows it, inside the window",
+          bool(seen.get("develop")) and all(ok for _, ok, _ in inside_all(shown, SETTINGS_TERMINAL_CONTROLS, SETTINGS_PLACE)),
+          inside_all(shown, SETTINGS_TERMINAL_CONTROLS, SETTINGS_PLACE))
     state = seen.get("state") or {}
     fonts = state.get("terminal_fonts") or []
     check(f"{label}: the Settings window lists the installed monospace families, alphabetically, each once",
@@ -34199,8 +34257,8 @@ def scenario_terminal_settings():
     good = seen.get("shell good") or {}
     written = seen.get("written") or ""
     check(f"{label}: a good Shell is taken", good.get("shell") == "/bin/sh" and not good.get("notice"), good)
-    check(f"{label}: settings.toml holds the changes as version 4",
-          written.startswith("version = 4\n") and 'shell = "/bin/sh"\n' in written
+    check(f"{label}: settings.toml holds the changes as version 5, the Develop menu on",
+          written.startswith("version = 5\n") and "develop = true\n" in written and 'shell = "/bin/sh"\n' in written
           and 'terminal-font = "DejaVu Sans Mono"\n' in written and "terminal-font-size = 28\n" in written, written)
     check(f"{label}: control: no shell fell back in this run",
           not any(e["event"] == "shell-fell-back" for e in ev))
@@ -34239,6 +34297,151 @@ def scenario_terminal_settings():
           str(o3.get("fontFamily", "")).startswith("ui-monospace") and o3.get("fontSize") == 13, o3)
     check(f"{label}: ... the file is left as it was (nothing about it was damaged)",
           settings_file(data3) == settings_text("/no/such/shell", "", 13), settings_file(data3))
+
+def scenario_settings_develop():
+    """Settings › General › Develop (D289, D242, D291): one toggle, Show
+    Develop menu, last in General, off by default; the Terminal group
+    shows only while it is on, and the window is sized for it on, so
+    toggling never resizes it.
+
+    1. A first launch (no settings.toml): Settings opens at General with
+       the Develop group's toggle shown, unchecked, inside the window,
+       last of General's controls, and no Terminal group. A real click on
+       the toggle turns it on: the message is handled, saved
+       (develop = true, version 5), and the Terminal group shows, inside
+       the window; the window's size is the same before and after, and
+       is SETTINGS_SIZE.
+    2. Relaunched on the same data: the state says on, the toggle is
+       checked and the Terminal group shown. A real click turns it off:
+       saved (develop = false), the Terminal group hidden, the size the
+       same.
+    3. A version-5 settings.toml without `develop`: damage, as a missing
+       key of a current file is: the Sidebar says develop is missing, and
+       Show Develop menu is off.
+
+    Fails on the code before T10: there is no Develop group (no
+    input#develop), and the Terminal group shows by itself."""
+    label = "settings-develop"
+    data = WORK / f"settings-develop-{time.time_ns()}"
+    data.mkdir()
+    seen = {}
+    terminal = ("div#terminal-group",) + SETTINGS_TERMINAL_CONTROLS
+
+    def toggle(st, sid, items, on, what):
+        """A real click on the toggle; its message and save, then the
+        window's elements once the Terminal group follows."""
+        box = ((items or {}).get("input#develop") or {}).get("rect")
+        if not (sid and box):
+            return None
+        t = time.time()
+        click_rect(sid, box)
+        msg = logged(lambda e: e["event"] == "settings-message" and e["detail"]["message"].startswith(f"Develop {{ on: {str(on).lower()}"),
+                     f"the toggle's message ({what})", after=t)
+        saved = msg and logged(is_event("settings-saved"), f"the setting saved ({what})", after=t)
+        reads = iter(range(10 ** 6))
+        got = saved and shows(lambda: settings_items(st, f"{what} {next(reads)}"),
+                              lambda v: ((v or {}).get("input#shell") or {}).get("visible") is on,
+                              f"the Terminal group {'shown' if on else 'hidden'} ({what})")
+        return got
+
+    def run1(st):
+        if not (window_id() and bar_ready()):
+            return
+        t = time.time()
+        sid = seen["sid"] = settings_by_key("for Develop")
+        if not sid:
+            return
+        seen["first"] = settings_state(t, lambda d: d.get("open") is True, "the window's first state")
+        seen["geo off"] = window_geometry(sid)
+        seen["off"] = settings_items(st, "Develop off")
+        seen["on"] = toggle(st, sid, seen["off"], True, "turned on")
+        seen["geo on"] = window_geometry(sid)
+        seen["file on"] = settings_file(data)
+
+    steps_run(None, run1, data_dir=data)
+    first, off, on = seen.get("first") or {}, seen.get("off") or {}, seen.get("on") or {}
+    dev = off.get("input#develop") or {}
+    check(f"{label}: control: the window opened and the toggle was clicked", bool(seen.get("sid")) and bool(on), sorted(seen))
+    check(f"{label}: a first launch has the Develop menu off: the state says so and the toggle is unchecked",
+          first.get("develop") is False and dev.get("checked") is False, (first.get("develop"), dev))
+    check(f"{label}: ... the toggle is shown, inside the window, in the Develop group, one checkbox (D291: no pair)",
+          all(ok for _, ok, _ in inside_all(off, ["input#develop", "div#develop-head"], SETTINGS_PLACE))
+          and dev.get("group") == "develop-head" and dev.get("tag") == "input", dev)
+    tops = [((off.get(n) or {}).get("rect") or [None, None])[1] for n in SETTINGS_TAB_CONTROLS["general"]]
+    check(f"{label}: ... last of General's controls, below every other",
+          all(isinstance(t, (int, float)) for t in tops) and all(t < tops[-1] for t in tops[:-1])
+          and SETTINGS_TAB_CONTROLS["general"][-1] == "input#develop", list(zip(SETTINGS_TAB_CONTROLS["general"], tops)))
+    check(f"{label}: ... and the Terminal group isn't shown", all((off.get(n) or {}).get("visible") is False for n in terminal),
+          {n: off.get(n) for n in terminal})
+    check(f"{label}: a click turns it on: the Terminal group shows, inside the window",
+          all(ok for _, ok, _ in inside_all(on, SETTINGS_TERMINAL_CONTROLS, SETTINGS_PLACE))
+          and (on.get("input#develop") or {}).get("checked") is True,
+          inside_all(on, SETTINGS_TERMINAL_CONTROLS, SETTINGS_PLACE))
+    geo_off, geo_on = seen.get("geo off"), seen.get("geo on")
+    check(f"{label}: ... and the window keeps its size, SETTINGS_SIZE (D242)",
+          bool(geo_off) and bool(geo_on) and tuple(geo_off[2:]) == SETTINGS_SIZE and geo_on == geo_off, (geo_off, geo_on))
+    written = seen.get("file on") or ""
+    check(f"{label}: ... saved: settings.toml version 5 with develop = true",
+          written.startswith("version = 5\n") and "\ndevelop = true\n" in written, written)
+
+    # 2. Relaunched: on, then off by a click.
+    again = {}
+
+    def run2(st):
+        if not (window_id() and bar_ready()):
+            return
+        t = time.time()
+        sid = settings_by_key("relaunched")
+        if not sid:
+            return
+        again["state"] = settings_state(t, lambda d: d.get("open") is True, "the window's state, relaunched")
+        reads = iter(range(10 ** 6))
+        again["on"] = shows(lambda: settings_items(st, f"relaunched {next(reads)}"),
+                            lambda v: ((v or {}).get("input#shell") or {}).get("visible") is True,
+                            "the Terminal group shown, relaunched")
+        again["geo on"] = window_geometry(sid)
+        again["off"] = toggle(st, sid, again["on"], False, "turned off")
+        again["geo off"] = window_geometry(sid)
+        again["file off"] = settings_file(data)
+
+    steps_run(None, run2, data_dir=data)
+    a_on, a_off = again.get("on") or {}, again.get("off") or {}
+    check(f"{label}: relaunched, it is still on: the state, the toggle checked and the Terminal group shown",
+          (again.get("state") or {}).get("develop") is True and (a_on.get("input#develop") or {}).get("checked") is True
+          and all(ok for _, ok, _ in inside_all(a_on, SETTINGS_TERMINAL_CONTROLS, SETTINGS_PLACE)),
+          (again.get("state"), a_on.get("input#develop")))
+    check(f"{label}: a click turns it off: the Terminal group hidden, the toggle unchecked",
+          bool(a_off) and all((a_off.get(n) or {}).get("visible") is False for n in terminal)
+          and (a_off.get("input#develop") or {}).get("checked") is False, {n: a_off.get(n) for n in terminal})
+    check(f"{label}: ... the window the same size", bool(again.get("geo on")) and again.get("geo off") == again.get("geo on")
+          and tuple(again["geo on"][2:]) == SETTINGS_SIZE, (again.get("geo on"), again.get("geo off")))
+    written = again.get("file off") or ""
+    check(f"{label}: ... saved: develop = false", written.startswith("version = 5\n") and "\ndevelop = false\n" in written, written)
+
+    # 3. A current file without develop: damage.
+    bad = WORK / f"settings-develop-missing-{time.time_ns()}"
+    bad.mkdir()
+    (bad / "settings.toml").write_text(
+        'version = 5\nhome = ""\ndownloads = ""\nzoom = 1.0\nappearance = "system"\noption-as-meta = false\n'
+        'shell = ""\nterminal-font = ""\nterminal-font-size = 13\n'
+        'trust-at-launch = "as-quit"\n\n[trust]\naddress-passwords = "follow-trust"\nblocking = "follow-trust"\n'
+        'history = "follow-trust"\nsite-data = "follow-trust"\n')
+    missing = {}
+
+    def run3(st):
+        if not bar_ready():
+            return
+        missing["pane"] = logged(lambda e: e["event"] == "pane" and "develop (missing)" in (e["detail"].get("notice") or ""),
+                                 "the Sidebar's notice that develop is missing")
+        t = time.time()
+        missing["open"] = settings_by_key("on a damaged file") and settings_state(t, lambda d: d.get("open") is True,
+                                                                                  "the damaged file's state")
+
+    steps_run(None, run3, data_dir=bad)
+    check(f"{label}: a version-5 file without develop is damage: the Sidebar says so, and the Develop menu is off",
+          bool(missing.get("pane")) and (missing.get("open") or {}).get("develop") is False,
+          ((missing.get("pane") or {}).get("detail"), missing.get("open")))
+
 
 REPEAT_TARGET = "http://public.test:8080/nav-target-http"
 REPEAT_PAGE = "https://public.test:8443/nav-repeat?n=12&to=" + REPEAT_TARGET
@@ -46823,6 +47026,7 @@ SCENARIOS = {
     "out-of-range-ids": scenario_out_of_range_ids,
     "terminal": scenario_terminal,
     "terminal-settings": scenario_terminal_settings,
+    "settings-develop": scenario_settings_develop,
     "launcher-shell": scenario_launcher_shell,
     "older-settings": scenario_older_settings,
     "shell-end": scenario_shell_end,

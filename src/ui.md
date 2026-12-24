@@ -2562,15 +2562,19 @@ a row of tabs at its top, `SETTINGS_TABS` tall, General and Trust, and
 under it the shown tab's panel, `SETTINGS_PADDING` above and below its
 groups, each group a `SETTINGS_HEADING` for its small label and its
 rows. General's panel holds General, a `SETTINGS_ROW` for each of Home
-address, Downloads folder, Default zoom and Appearance, and Terminal,
-one for Shell, one for Font (the family's list and the size's beside
-it, on one row, so General's panel stays shorter than Trust's and the
-window keeps its size), and on the Mac only one for Option as Meta. Trust's holds Trust, one for its
+address, Downloads folder, Default zoom and Appearance; Terminal, one
+for Shell, one for Font (the family's list and the size's beside it, on
+one row), and on the Mac only one for Option as Meta; and last Develop,
+one for Show Develop menu. Terminal shows only while Show Develop menu
+is on (D289), and General's panel is measured with it shown, so turning
+the setting on or off never changes the window's size either (D242).
+Trust's holds Trust, one for its
 note, one for At launch and one for each member of the trust switch
 (`MEMBERS`), then Block lists, `SETTINGS_LISTS_ROW` for their check,
 whose time goes under its button. The window is `SETTINGS_WIDTH` wide
-and as tall as the tab row and the taller panel (Trust's, on both
-systems: 430 high, the Mac's title bar besides), so either panel fits
+and as tall as the tab row and the taller panel (General's with
+Terminal shown, on both systems: 446 high on Linux and 490 on the Mac,
+the Mac's title bar besides; Trust's is 430), so either panel fits
 without scrolling and choosing a tab never changes the window's size
 (a settings window that keeps its size from tab to tab is the familiar
 kind; the Agent's choice, not checked against any one app). The
@@ -2597,7 +2601,7 @@ pub fn settings_size(system: System) -> (u32, u32) {
     let panel = |groups: u32, rows: u32, lists: u32| {
         SETTINGS_PADDING + groups * SETTINGS_HEADING + rows * SETTINGS_ROW + lists * SETTINGS_LISTS_ROW + SETTINGS_PADDING
     };
-    let general = panel(2, 4 + 2 + terminal, 0);
+    let general = panel(3, 4 + 2 + terminal + 1, 0);
     let trust = panel(2, 2 + MEMBERS.len() as u32, 1);
     (SETTINGS_WIDTH, SETTINGS_TABS + general.max(trust))
 }
@@ -8754,6 +8758,15 @@ What the user sets in the Settings window (D180, D198), kept in
   the page drew before the setting). The font and its size apply to the
   terminals already running as well as new ones (`main.md`,
   `tell_terminal_font`).
+- **Develop: Show Develop menu** (`develop`, D289): whether the Develop
+  menu is in the menus (the Mac's menu bar, between History and Window,
+  and Linux's ☰ menu), off by default, as Safari's is until its own
+  setting turns it on. One toggle, not the Trusted and Secure pair,
+  which is for privacy and safety settings only (D291). While it is off
+  the Develop menu's items are in no menu and their keys do nothing
+  (under "The menus"), and the Settings window doesn't show the
+  Terminal group, whose settings are kept and applied all the same: a
+  terminal already open stays as it is (D289: a terminal is a page).
 - **Trust** (`trust`): what the trust switch switches, each behaviour
   with its own setting (`TrustLinks`, below).
 - **At launch** (`trust-at-launch`, D227): whether the switch starts as
@@ -8805,6 +8818,7 @@ pub struct Settings {
     pub shell: String,
     pub terminal_font: String,
     pub terminal_font_size: u32,
+    pub develop: bool,
     pub trust: TrustLinks,
     pub trust_at_launch: TrustAtLaunch,
     pub ask: Vec<Missing>,
@@ -8824,6 +8838,7 @@ impl Default for Settings {
             shell: String::new(),
             terminal_font: String::new(),
             terminal_font_size: DEFAULT_TERMINAL_FONT_SIZE,
+            develop: false,
             trust: TrustLinks::default(),
             trust_at_launch: TrustAtLaunch::default(),
             ask: Vec::new(),
@@ -9081,7 +9096,7 @@ edit by hand: `home` and `downloads` as text (empty for the default),
 `zoom` as a number, `appearance` as `"system"`, `"light"` or `"dark"`,
 `option-as-meta` as `true` or `false`, `shell` and `terminal-font` as
 text (empty for the default), `terminal-font-size` as a whole number,
-`trust-at-launch` as
+`develop` as `true` or `false`, `trust-at-launch` as
 `"as-quit"` or `"always-untrusted"`, then, only while a question is
 open, `ask`, a list of the settings still to ask about, each by its
 key (`"trust-at-launch"`, `"trust.history"`), then a table,
@@ -9091,18 +9106,20 @@ key (`"trust-at-launch"`, `"trust.history"`), then a table,
 written as its path's text; one whose path isn't valid UTF-8 is never
 chosen (`main.md`, "The settings"), so none is lost here.
 
-The version is 4 (by D230's rule, the Human, 2026-12-04, Q1):
+The version is 5 (by D230's rule, the Human, 2026-12-04, Q1):
 every key above is in every current file, since this browser writes
 them all, so one missing is damage, not a file from before the setting.
 An older file came before a setting: version 1 before the rule, written
 as its settings were added, version 2 before passwords in addresses
-(`address-passwords`), and version 3 before the terminal's Shell, Font
-and Font size. What each version required (`required_in`) is what this
-browser wrote in it: version 1 nothing; version 2 the seven keys it had
-(`REQUIRED_SINCE_2`) and the members blocking, site data and history;
-version 3 those and passwords in addresses. A key an older file lacks
-that its version didn't require came after it, and is its default (the
-account's shell, the system's monospace font at 13 points, and in a
+(`address-passwords`), version 3 before the terminal's Shell, Font
+and Font size, and version 4 before Show Develop menu (`develop`). What
+each version required (`required_in`) is what this browser wrote in it:
+version 1 nothing; version 2 the seven keys it had (`REQUIRED_SINCE_2`)
+and the members blocking, site data and history; version 3 those and
+passwords in addresses; version 4 those and the terminal's three
+(`REQUIRED_SINCE_4`). A key an older file lacks that its version didn't
+require came after it, and is its default (the account's shell, the
+system's monospace font at 13 points, the Develop menu off, and in a
 version-1 file `trust-at-launch` as it was at quit and a member
 following the switch), and the file is written again at once as the
 current version (`SettingsFile::read`), silently. A key its version
@@ -9114,14 +9131,14 @@ safer form), the notice pane asks with the setting's own choices
 (`NoticeKind::SettingMissing`), and only an answer settles it: the
 notice's button, or that setting set in the Settings window. Until then
 a relaunch asks again: the older file is left as it is, and once
-another change is saved, version 4 keeps the question open (`ask`, read
+another change is saved, version 5 keeps the question open (`ask`, read
 again at each launch, its settings at their safe values whatever the
 file says). One question answered leaves the others open. Any other key so missing is damage,
 reported as `missing` as in a current file. A setting added later comes
 with the next version, read the same way.
 
 ```rust
-pub const SETTINGS_VERSION: u32 = 4;
+pub const SETTINGS_VERSION: u32 = 5;
 
 #[derive(Serialize)]
 struct SettingsText<'a> {
@@ -9137,6 +9154,7 @@ struct SettingsText<'a> {
     terminal_font: &'a str,
     #[serde(rename = "terminal-font-size")]
     terminal_font_size: u32,
+    develop: bool,
     #[serde(rename = "trust-at-launch")]
     trust_at_launch: TrustAtLaunch,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -9158,11 +9176,12 @@ impl Settings {
             shell: &self.shell,
             terminal_font: &self.terminal_font,
             terminal_font_size: self.terminal_font_size,
+            develop: self.develop,
             trust_at_launch: self.trust_at_launch,
             ask: self.ask.iter().enumerate().filter(|(i, m)| !self.ask[..*i].contains(m)).map(|(_, m)| m.key()).collect(),
             trust,
         };
-        toml::to_string(&text).expect("the settings are strings, numbers, a flag, a list of strings and a table of strings")
+        toml::to_string(&text).expect("the settings are strings, numbers, flags, a list of strings and a table of strings")
     }
 }
 ```
@@ -9176,7 +9195,7 @@ found, one line each, naming its key:
 
 - A file that isn't TOML, has no version, or has one this browser doesn't
   know (one a later browser wrote) can't be read at all: every setting is
-  its default, and nothing of it is taken. Versions 1 to 3 are read as
+  its default, and nothing of it is taken. Versions 1 to 4 are read as
   the current version is, but for what a missing key means (below), and
   are marked `older`.
 - Otherwise each key is read on its own, and a value that can't be used
@@ -9190,7 +9209,8 @@ found, one line each, naming its key:
   a full path or holds a control character (`shell_setting`, reported
   as `not a full path` as a downloads folder's is), a Font that isn't one line of text
   (`font_family_setting`), a Font size that isn't a whole number from 9
-  to 32, an At launch value that isn't `as-quit` or `always-untrusted`,
+  to 32, a Show Develop menu that isn't `true` or `false`, an At launch
+  value that isn't `as-quit` or `always-untrusted`,
   or a value of the wrong type. A Shell that is a full path is kept
   whether or not a program is there now, as a downloads folder not
   found is: it is checked as each terminal starts. So is a Font that
@@ -9255,15 +9275,7 @@ pub struct SettingsRead {
 
 const REQUIRED_SINCE_2: [&str; 7] = ["home", "downloads", "zoom", "appearance", "option-as-meta", "trust-at-launch", "trust"];
 
-fn required_in(version: i64) -> (&'static [&'static str], &'static [Member]) {
-    match version {
-        2 => (&REQUIRED_SINCE_2, &[Member::Blocking, Member::SiteData, Member::History]),
-        3 => (&REQUIRED_SINCE_2, &MEMBERS),
-        _ => (&[], &[]),
-    }
-}
-
-const SETTINGS_KEYS: [&str; 10] = [
+const REQUIRED_SINCE_4: [&str; 10] = [
     "home",
     "downloads",
     "zoom",
@@ -9272,6 +9284,29 @@ const SETTINGS_KEYS: [&str; 10] = [
     "shell",
     "terminal-font",
     "terminal-font-size",
+    "trust-at-launch",
+    "trust",
+];
+
+fn required_in(version: i64) -> (&'static [&'static str], &'static [Member]) {
+    match version {
+        2 => (&REQUIRED_SINCE_2, &[Member::Blocking, Member::SiteData, Member::History]),
+        3 => (&REQUIRED_SINCE_2, &MEMBERS),
+        4 => (&REQUIRED_SINCE_4, &MEMBERS),
+        _ => (&[], &[]),
+    }
+}
+
+const SETTINGS_KEYS: [&str; 11] = [
+    "home",
+    "downloads",
+    "zoom",
+    "appearance",
+    "option-as-meta",
+    "shell",
+    "terminal-font",
+    "terminal-font-size",
+    "develop",
     "trust-at-launch",
     "trust",
 ];
@@ -9300,7 +9335,7 @@ impl Settings {
         };
         let version = match table.get("version") {
             Some(toml::Value::Integer(v)) if *v == i64::from(SETTINGS_VERSION) => *v,
-            Some(toml::Value::Integer(v @ 1..=3)) => *v,
+            Some(toml::Value::Integer(v @ 1..=4)) => *v,
             Some(toml::Value::Integer(v)) => return whole(s, format!("format version {v} isn't one this browser knows")),
             _ => return whole(s, "the file has no format version".to_string()),
         };
@@ -9354,6 +9389,10 @@ impl Settings {
                     s.option_as_meta = *on;
                     None
                 }
+                ("develop", toml::Value::Boolean(on)) => {
+                    s.develop = *on;
+                    None
+                }
                 ("shell", toml::Value::String(p)) => match shell_setting(p) {
                     Ok(p) => {
                         s.shell = p;
@@ -9394,7 +9433,7 @@ impl Settings {
                     None
                 }
                 ("home" | "downloads" | "shell" | "terminal-font", _) => Some("not text".to_string()),
-                ("option-as-meta", _) => Some("not true or false".to_string()),
+                ("option-as-meta" | "develop", _) => Some("not true or false".to_string()),
                 ("ask", toml::Value::Array(_)) => None,
                 ("ask", _) => Some("not a list".to_string()),
                 _ => Some("not a setting this browser has".to_string()),
@@ -9696,12 +9735,12 @@ given only when another setting had one. The file is set aside at the
 first change either way. No file at all is a first launch: nothing is
 unread.
 
-An older file (`older`: version 1, 2 or 3) is written again at once as
+An older file (`older`: version 1 to 4) is written again at once as
 the current version (the Human, 2026-12-04, Q1, D230), so the next
 launch reads a current file, unless it asks a question (`missing`):
 it is then left as it is, so the next launch asks again, and the
 settings it gives hold the safe values and the questions (`ask`). The
-first save, an answer or any other change, writes version 4 with the
+first save, an answer or any other change, writes version 5 with the
 questions still open in `ask`, so the next launch asks them again too;
 an answer takes its own out.
 The rewrite only fills in (`migrate`): each key the file lacked is
@@ -9919,7 +9958,7 @@ address typed (any text: main checks it, `home_setting`), a default zoom
 chosen (one of the levels only: another is dropped as the message is
 read, `zoom_step`), an appearance chosen (one of `Appearance`'s three
 only, or the message is dropped as it is read), Option as Meta turned on
-or off, a Shell typed (any text: main checks it, `settings_shell`), a terminal font family chosen (any text:
+or off, Show Develop menu turned on or off (`develop`), a Shell typed (any text: main checks it, `settings_shell`), a terminal font family chosen (any text:
 main checks it, `font_family_setting`), a terminal font size chosen
 (one of `TERMINAL_FONT_SIZES` only: another is dropped as the message
 is read, `font_size_step`), Choose… pressed for
@@ -9944,6 +9983,7 @@ pub enum SettingsMessage {
     Zoom { level: f64 },
     Appearance { appearance: Appearance },
     OptionAsMeta { on: bool },
+    Develop { on: bool },
     Shell { path: String },
     TerminalFont { family: String },
     TerminalFontSize { size: u32 },
@@ -10007,7 +10047,8 @@ pub fn closes_settings(system: System, key: Chord) -> bool {
 What the Settings window's page is sent and shows: the settings (the downloads
 folder as the folder downloads go to now, the system's when none is
 chosen), the zoom's levels for its list, the appearance, whether Option as Meta is shown
-(the Mac only), the Shell, the terminal's font family and the installed
+(the Mac only), Show Develop menu (`develop`, which the page also
+shows the Terminal group by), the Shell, the terminal's font family and the installed
 monospace families for its list (`terminal_fonts`, `font_families`;
 empty until the window first opens, and read again at each opening,
 so a font installed since is offered), the font size and the sizes
@@ -10040,6 +10081,7 @@ pub struct SettingsState {
     pub appearance: Appearance,
     pub option_as_meta: bool,
     pub shows_option_as_meta: bool,
+    pub develop: bool,
     pub shell: String,
     pub terminal_font: String,
     pub terminal_fonts: Vec<String>,

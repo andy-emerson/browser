@@ -7395,13 +7395,14 @@ fn an_unread_trust_at_launch_is_told_apart() {
 ```
 
 The version (the Human, 2026-12-04, Q1, D230): an older file,
-version 1, 2 or 3, is read with each key it lacks at its default (At
+version 1 to 4, is read with each key it lacks at its default (At
 launch as it was at quit, a member following the switch, the account's
-shell, the system's monospace font at 13 points, unreported) and is
-written again at once as version 4, the settings it held kept. A
-version-2 file as the browser before passwords in addresses wrote it,
-and a version-3 file as the browser before the terminal's settings
-wrote it, are no damage. A version-4 file lacking a key is
+shell, the system's monospace font at 13 points, the Develop menu off,
+unreported) and is written again at once as version 5, the settings it
+held kept. A version-2 file as the browser before passwords in
+addresses wrote it, a version-3 file as the browser before the
+terminal's settings wrote it, and a version-4 file as the browser
+before Show Develop menu wrote it, are no damage. A version-5 file lacking a key is
 damaged: that key, a `[trust]` member, or the table, each reported as
 missing and at its default, the file left as it is until the first
 change. This fails if an old file were left old, lost a setting it
@@ -7411,7 +7412,7 @@ file's missing key passed unreported.
 ```rust
 #[test]
 fn an_older_settings_file_is_filled_and_rewritten_and_a_missing_key_is_damage() {
-    assert_eq!(SETTINGS_VERSION, 4);
+    assert_eq!(SETTINGS_VERSION, 5);
     let dir = settings_folder("older");
     std::fs::write(dir.join(SETTINGS_FILE), "version = 1\nzoom = 1.5\n[trust]\nhistory = \"always-safer\"\n").unwrap();
     let (file, s, notice) = SettingsFile::read(&dir, false);
@@ -7419,7 +7420,7 @@ fn an_older_settings_file_is_filled_and_rewritten_and_a_missing_key_is_damage() 
     assert_eq!((s.zoom, s.trust.history, s.trust_at_launch), (1.5, Link::Safer, TrustAtLaunch::AsQuit));
     let written = std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap();
     assert_eq!(written, s.to_toml(), "written again at once, whole");
-    assert!(written.starts_with("version = 4\n") && written.contains("trust-at-launch = \"as-quit\""), "{written}");
+    assert!(written.starts_with("version = 5\n") && written.contains("trust-at-launch = \"as-quit\""), "{written}");
     let (_, again, notice) = SettingsFile::read(&dir, false);
     assert!(notice.is_none() && again == s, "the next launch reads a current file");
     assert_eq!(s.trust.address_passwords, Link::Follows, "a member the old file never had follows the switch");
@@ -7427,28 +7428,30 @@ fn an_older_settings_file_is_filled_and_rewritten_and_a_missing_key_is_damage() 
 
     let v2 = Settings { zoom: 1.5, trust: TrustLinks::default().with(Member::History, Link::Safer), ..Settings::default() }
         .to_toml()
-        .replace("version = 4\n", "version = 2\n")
+        .replace("version = 5\n", "version = 2\n")
         .replace("address-passwords = \"follow-trust\"\n", "")
         .replace("shell = \"\"\n", "")
         .replace("terminal-font = \"\"\n", "")
-        .replace("terminal-font-size = 13\n", "");
+        .replace("terminal-font-size = 13\n", "")
+        .replace("develop = false\n", "");
     let dir3 = settings_folder("older-v2");
     std::fs::write(dir3.join(SETTINGS_FILE), &v2).unwrap();
     let (file, s2, notice) = SettingsFile::read(&dir3, false);
     assert!(!file.launch_unread() && notice.is_none(), "a version-2 file without the new member is no damage: {notice:?}");
     assert_eq!((s2.zoom, s2.trust.history, s2.trust.address_passwords), (1.5, Link::Safer, Link::Follows));
     let written = std::fs::read_to_string(dir3.join(SETTINGS_FILE)).unwrap();
-    assert_eq!(written, s2.to_toml(), "written again at once as version 4, whole");
+    assert_eq!(written, s2.to_toml(), "written again at once as version 5, whole");
     let _ = std::fs::remove_dir_all(&dir3);
 
     // Version 3, before the terminal's settings (D230's way): each
-    // is its default, unreported, and the file is written again as 4.
+    // is its default, unreported, and the file is written again as 5.
     let v3 = Settings { zoom: 1.5, option_as_meta: true, ..Settings::default() }
         .to_toml()
-        .replace("version = 4\n", "version = 3\n")
+        .replace("version = 5\n", "version = 3\n")
         .replace("shell = \"\"\n", "")
         .replace("terminal-font = \"\"\n", "")
-        .replace("terminal-font-size = 13\n", "");
+        .replace("terminal-font-size = 13\n", "")
+        .replace("develop = false\n", "");
     assert!(!v3.contains("terminal") && !v3.contains("shell"), "control: as version 3 wrote it: {v3}");
     let dir4 = settings_folder("older-v3");
     std::fs::write(dir4.join(SETTINGS_FILE), &v3).unwrap();
@@ -7457,11 +7460,34 @@ fn an_older_settings_file_is_filled_and_rewritten_and_a_missing_key_is_damage() 
     assert_eq!((s3.zoom, s3.option_as_meta), (1.5, true), "what it held is kept");
     assert_eq!((s3.shell.as_str(), s3.terminal_font.as_str(), s3.terminal_font_size), ("", "", DEFAULT_TERMINAL_FONT_SIZE));
     let written = std::fs::read_to_string(dir4.join(SETTINGS_FILE)).unwrap();
-    assert_eq!(written, s3.to_toml(), "written again at once as version 4, whole");
-    assert!(written.contains("\nshell = \"\"\nterminal-font = \"\"\nterminal-font-size = 13\n"), "{written}");
+    assert_eq!(written, s3.to_toml(), "written again at once as version 5, whole");
+    assert!(written.contains("\nshell = \"\"\nterminal-font = \"\"\nterminal-font-size = 13\ndevelop = false\n"), "{written}");
     let (_, again, notice) = SettingsFile::read(&dir4, false);
     assert!(notice.is_none() && again == s3, "the next launch reads a current file");
     let _ = std::fs::remove_dir_all(&dir4);
+
+    // Version 4, before Show Develop menu (D289): off, unreported, and the
+    // file is written again as 5, what it held kept; no special case for
+    // anyone who had used the terminal (D289: there is no one yet).
+    let v4 = Settings { shell: "/bin/zsh".into(), terminal_font_size: 18, ..Settings::default() }
+        .to_toml()
+        .replace("version = 5\n", "version = 4\n")
+        .replace("develop = false\n", "");
+    assert!(!v4.contains("develop") && v4.contains("terminal-font-size = 18\n"), "control: as version 4 wrote it: {v4}");
+    let r = Settings::read(&v4, false);
+    assert!(r.older && r.problems.is_empty() && r.missing.is_empty() && !r.launch_unread, "a version-4 file is no damage: {r:?}");
+    assert!(!r.settings.develop, "the Develop menu off");
+    let dir5 = settings_folder("older-v4");
+    std::fs::write(dir5.join(SETTINGS_FILE), &v4).unwrap();
+    let (file, s4, notice) = SettingsFile::read(&dir5, false);
+    assert!(!file.launch_unread() && notice.is_none(), "{notice:?}");
+    assert_eq!((s4.develop, s4.shell.as_str(), s4.terminal_font_size), (false, "/bin/zsh", 18), "what it held is kept");
+    let written = std::fs::read_to_string(dir5.join(SETTINGS_FILE)).unwrap();
+    assert_eq!(written, s4.to_toml(), "written again at once as version 5, whole");
+    assert!(written.starts_with("version = 5\n") && written.contains("\ndevelop = false\n"), "{written}");
+    let (_, again, notice) = SettingsFile::read(&dir5, false);
+    assert!(notice.is_none() && again == s4, "the next launch reads a current file");
+    let _ = std::fs::remove_dir_all(&dir5);
     let aside = |dir: &Path| std::fs::read_dir(dir).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().contains("damaged")).count();
     assert_eq!(aside(&dir), 0, "nothing set aside: nothing was damaged");
 
@@ -7472,7 +7498,7 @@ fn an_older_settings_file_is_filled_and_rewritten_and_a_missing_key_is_damage() 
     assert_eq!(aside(&dir), 1, "a damaged old file is set aside before it is written again");
     let written = std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap();
     assert_eq!(s.zoom, 1.0, "the bad zoom at its default in memory");
-    assert!(written.starts_with("version = 4\n") && written.contains("zoom = 7\n"), "the bad value kept as written: {written}");
+    assert!(written.starts_with("version = 5\n") && written.contains("zoom = 7\n"), "the bad value kept as written: {written}");
     let (_, _, notice) = SettingsFile::read(&dir, false);
     assert!(notice.is_some_and(|n| n.contains("zoom (")), "still damage at the next launch");
 
@@ -7483,11 +7509,11 @@ fn an_older_settings_file_is_filled_and_rewritten_and_a_missing_key_is_damage() 
     let (file, s, _) = SettingsFile::read(&dir2, false);
     assert!(file.launch_unread() && s.trust_at_launch == TrustAtLaunch::AsQuit, "untrusted this launch");
     let written = std::fs::read_to_string(dir2.join(SETTINGS_FILE)).unwrap();
-    assert!(written.starts_with("version = 4\n") && written.contains("trust-at-launch = \"sometimes\"") && written.contains("mystery = 3"), "{written}");
+    assert!(written.starts_with("version = 5\n") && written.contains("trust-at-launch = \"sometimes\"") && written.contains("mystery = 3"), "{written}");
     let (again, _, notice) = SettingsFile::read(&dir2, false);
     assert!(again.launch_unread(), "and the next launch untrusted too, not as-quit: {written}");
     assert!(notice.is_some_and(|n| n.contains("mystery")), "the unknown key still reported");
-    for key in ["home", "downloads", "zoom", "appearance", "option-as-meta", "shell", "terminal-font", "terminal-font-size"] {
+    for key in ["home", "downloads", "zoom", "appearance", "option-as-meta", "shell", "terminal-font", "terminal-font-size", "develop"] {
         assert!(written.contains(&format!("\n{key} = ")), "{key} filled in: {written}");
     }
     assert!(
@@ -7496,7 +7522,7 @@ fn an_older_settings_file_is_filled_and_rewritten_and_a_missing_key_is_damage() 
     );
     let _ = std::fs::remove_dir_all(&dir2);
 
-    for key in ["home", "downloads", "zoom", "appearance", "option-as-meta", "shell", "terminal-font", "terminal-font-size", "trust"] {
+    for key in ["home", "downloads", "zoom", "appearance", "option-as-meta", "shell", "terminal-font", "terminal-font-size", "develop", "trust"] {
         let text = if key == "trust" {
             let full = Settings::default().to_toml();
             full[..full.find("[trust]").unwrap()].to_string()
@@ -7528,7 +7554,7 @@ counts: version 2 never held passwords in addresses, version 1 required
 nothing, a version-3 file with no `[trust]` asks every member, and
 another required key missing is damage. The file is left as it is
 while asked, so the next launch asks again; another change saved first
-writes version 4 with the question still open (`ask`), still asked at
+writes version 5 with the question still open (`ask`), still asked at
 the next launch; the answer takes it out, and then nothing is asked. A
 whole version-3 file asks nothing. This fails if a required trust
 setting missing is taken at its looser default, a key a version never
@@ -7539,10 +7565,11 @@ or by another change.
 fn v3_settings() -> String {
     Settings::default()
         .to_toml()
-        .replace("version = 4\n", "version = 3\n")
+        .replace("version = 5\n", "version = 3\n")
         .replace("shell = \"\"\n", "")
         .replace("terminal-font = \"\"\n", "")
         .replace("terminal-font-size = 13\n", "")
+        .replace("develop = false\n", "")
 }
 
 #[test]
@@ -7575,10 +7602,19 @@ fn an_older_file_missing_a_trust_setting_it_required_asks_and_starts_safe() {
     let no_zoom = v3.replace("zoom = 1.0\n", "");
     let r = Settings::read(&no_zoom, false);
     assert_eq!((r.problems.clone(), r.missing.clone()), (vec!["zoom (missing)".to_string()], vec![]), "another required key missing is damage: {r:?}");
+    // Version 4 required what version 3 did and the terminal's three, but
+    // never Show Develop menu (D289).
+    let v4 = Settings::default().to_toml().replace("version = 5\n", "version = 4\n").replace("develop = false\n", "");
+    let r = Settings::read(&v4.replace("trust-at-launch = \"as-quit\"\n", ""), false);
+    assert_eq!((r.missing.clone(), r.problems.clone()), (vec![Missing::TrustAtLaunch], vec![]), "v4 required At launch: {r:?}");
+    let r = Settings::read(&v4.replace("terminal-font-size = 13\n", ""), false);
+    assert_eq!((r.problems.clone(), r.missing.clone()), (vec!["terminal-font-size (missing)".to_string()], vec![]), "and the terminal's: {r:?}");
+    let r = Settings::read(&v4, false);
+    assert!(r.older && r.problems.is_empty() && r.missing.is_empty() && !r.settings.develop, "but not develop: {r:?}");
 
     // The file: left as it is while asked, so the next launch asks again.
     // Another change saved before an answer keeps the question open in
-    // version 4 (`ask`), so a launch after it asks again; only the answer
+    // version 5 (`ask`), so a launch after it asks again; only the answer
     // takes it out.
     let dir = settings_folder("older-asks");
     std::fs::write(dir.join(SETTINGS_FILE), &no_launch).unwrap();
@@ -7589,7 +7625,7 @@ fn an_older_file_missing_a_trust_setting_it_required_asks_and_starts_safe() {
     assert_eq!(again.ask, vec![Missing::TrustAtLaunch], "asked again at the next launch");
     assert!(matches!(file.save(&Settings { zoom: 1.5, ..s.clone() }), Saved::Written), "another setting changed first");
     let written = std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap();
-    assert!(written.starts_with("version = 4\n") && written.contains("ask = [\"trust-at-launch\"]\n"), "{written}");
+    assert!(written.starts_with("version = 5\n") && written.contains("ask = [\"trust-at-launch\"]\n"), "{written}");
     let (_, after, notice) = SettingsFile::read(&dir, false);
     assert_eq!((after.ask.clone(), after.trust_at_launch, after.zoom, notice), (vec![Missing::TrustAtLaunch], TrustAtLaunch::AlwaysUntrusted, 1.5, None), "still asked, safe meanwhile");
     assert!(matches!(file.save(&Settings { zoom: 1.5, ask: vec![], ..s }), Saved::Written), "the safe answer");
@@ -13250,10 +13286,11 @@ their code (M5 part 2, T9 part b), against this shape:
   default; M6 T34), `option_as_meta` (the terminal's Option key as Meta,
   the Mac's only, off by default, D166), and the terminal's `shell`,
   `terminal_font` and `terminal_font_size` (the account's
-  shell, the system's monospace font, 13 points). `Settings::default()`
+  shell, the system's monospace font, 13 points), and `develop`, Show
+  Develop menu (off, D289). `Settings::default()`
   is all of those defaults.
 - `Settings::to_toml` writes `settings.toml`'s text, version first
-  (`SETTINGS_VERSION`, 1 when these tests were written, 4 now); `Settings::from_toml(text, loads_folders)`
+  (`SETTINGS_VERSION`, 1 when these tests were written, 5 now); `Settings::from_toml(text, loads_folders)`
   reads it back value by value, giving the settings and the problems
   found, one line each naming its key: a value that can't be used falls
   back to its default alone, and a file that can't be read at all (not
@@ -13298,10 +13335,11 @@ fn settings_folder(tag: &str) -> std::path::PathBuf {
 
 With no file every setting is its default: home is the launcher, the
 system's Downloads folder, actual size, Option as Option, the account's
-shell, the system's monospace font at 13 points. The text written holds
+shell, the system's monospace font at 13 points, the Develop menu off.
+The text written holds
 the version first, then every setting, and reads back as what was
 written, with nothing to report. This fails if a default is other than
-D180's and W1's, the version isn't first, or a value doesn't survive
+D180's, W1's and D289's, the version isn't first, or a value doesn't survive
 being written and read.
 
 ```rust
@@ -13315,9 +13353,11 @@ fn the_settings_default_and_survive_their_file() {
     assert_eq!(d.appearance, Appearance::System, "the system's by default (M6 T34)");
     assert_eq!(d.trust_at_launch, TrustAtLaunch::AsQuit, "as it was at quit (D227)");
     assert_eq!((d.shell.as_str(), d.terminal_font.as_str(), d.terminal_font_size), ("", "", 13), "the account's shell, the system's monospace font at 13 points");
-    assert_eq!(SETTINGS_VERSION, 4);
+    assert!(!d.develop, "the Develop menu off by default (D289)");
+    assert_eq!(SETTINGS_VERSION, 5);
     let text = d.to_toml();
-    assert!(text.starts_with("version = 4\n"), "{text}");
+    assert!(text.starts_with("version = 5\n"), "{text}");
+    assert!(text.contains("\ndevelop = false\n"), "{text}");
     assert!(text.contains("trust-at-launch = \"as-quit\""), "{text}");
     assert_eq!(Settings::from_toml(&text, false), (d.clone(), vec![]));
 
@@ -13331,6 +13371,7 @@ fn the_settings_default_and_survive_their_file() {
         shell: "/bin/zsh".into(),
         terminal_font: "DejaVu Sans Mono".into(),
         terminal_font_size: 18,
+        develop: true,
         trust: TrustLinks {
             blocking: Link::Looser,
             site_data: Link::Safer,
@@ -13341,7 +13382,7 @@ fn the_settings_default_and_survive_their_file() {
         ask: vec![],
     };
     let text = set.to_toml();
-    for key in ["home", "downloads", "zoom", "appearance", "option-as-meta", "shell", "terminal-font", "terminal-font-size"] {
+    for key in ["home", "downloads", "zoom", "appearance", "option-as-meta", "shell", "terminal-font", "terminal-font-size", "develop"] {
         assert!(text.lines().any(|l| l.starts_with(&format!("{key} = "))), "{key} in\n{text}");
     }
     let (read, problems) = Settings::from_toml(&text, false);
@@ -13354,6 +13395,7 @@ fn the_settings_default_and_survive_their_file() {
     assert_eq!(read.trust, set.trust);
     assert_eq!(read.trust_at_launch, TrustAtLaunch::AlwaysUntrusted);
     assert_eq!((read.shell.as_str(), read.terminal_font.as_str(), read.terminal_font_size), ("/bin/zsh", "DejaVu Sans Mono", 18));
+    assert!(read.develop, "Show Develop menu survives");
     assert_eq!(read, set, "every setting survives");
     let _ = std::fs::remove_dir_all(&somewhere);
 }
@@ -13609,14 +13651,14 @@ problem goes unreported.
 ```rust
 #[test]
 fn each_damaged_value_falls_back_to_its_default_alone() {
-    let good = "version = 1\nhome = \"example.com\"\ndownloads = \"\"\nzoom = 1.5\noption-as-meta = true\n";
+    let good = "version = 1\nhome = \"example.com\"\ndownloads = \"\"\nzoom = 1.5\noption-as-meta = true\ndevelop = true\n";
     let (s, problems) = Settings::from_toml(good, false);
     assert_eq!(problems, Vec::<String>::new());
     assert_eq!(s.home, "https://example.com/", "kept as the address field writes it");
     assert_eq!(s.zoom, 1.5);
-    assert!(s.option_as_meta);
+    assert!(s.option_as_meta && s.develop);
 
-    let cases: [(&str, &str, &str); 10] = [
+    let cases: [(&str, &str, &str); 12] = [
         ("home", "home = 7", "home"),
         ("home", "home = \"hello\"", "home"),
         ("home", "home = \"javascript:alert(1)\"", "home"),
@@ -13626,6 +13668,8 @@ fn each_damaged_value_falls_back_to_its_default_alone() {
         ("zoom", "zoom = 1.3", "zoom"),
         ("zoom", "zoom = \"1.0\"", "zoom"),
         ("option-as-meta", "option-as-meta = \"yes\"", "option-as-meta"),
+        ("develop", "develop = 1", "develop (not true or false)"),
+        ("develop", "develop = \"on\"", "develop (not true or false)"),
         ("colour", "colour = \"dark\"", "colour"),
     ];
     for (key, line, named) in cases {
@@ -13642,6 +13686,7 @@ fn each_damaged_value_falls_back_to_its_default_alone() {
         assert_eq!(s.home, if key == "home" { d.home.clone() } else { "https://example.com/".to_string() }, "{line}");
         assert_eq!(s.zoom, if key == "zoom" { d.zoom } else { 1.5 }, "{line}");
         assert_eq!(s.option_as_meta, key != "option-as-meta", "{line}");
+        assert_eq!(s.develop, key != "develop", "{line}: a bad one is off, its default");
         assert_eq!(s.downloads, None, "{line}");
     }
 
@@ -13749,7 +13794,7 @@ file whose format isn't known, or the problem isn't reported.
 #[test]
 fn a_file_of_no_known_version_gives_every_default() {
     for (text, named) in [
-        ("version = 5\nzoom = 1.5\n", "version 5"),
+        ("version = 6\nzoom = 1.5\n", "version 6"),
         ("zoom = 1.5\n", "version"),
         ("version = \"1\"\nzoom = 1.5\n", "version"),
         ("zoom = = 1.5\n", ""),
@@ -13887,10 +13932,10 @@ fn a_damaged_file_is_left_and_set_aside_at_the_first_change() {
     assert_eq!(aside, 1, "set aside once");
 
     let later = settings_folder("later");
-    std::fs::write(later.join("settings.toml"), "version = 5\nzoom = 1.5\n").unwrap();
+    std::fs::write(later.join("settings.toml"), "version = 6\nzoom = 1.5\n").unwrap();
     let (mut file, s, notice) = SettingsFile::read(&later, false);
     assert_eq!(s, Settings::default());
-    assert!(notice.is_some_and(|n| n.contains("version 5")));
+    assert!(notice.is_some_and(|n| n.contains("version 6")));
     assert!(matches!(file.save(&Settings { zoom: 2.0, ..s }), Saved::Written));
     let aside: Vec<_> = std::fs::read_dir(&later).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     assert!(aside.iter().any(|n| n.starts_with("settings.toml.damaged-")), "{aside:?}");
@@ -14142,10 +14187,13 @@ of 2026-11-25) is `SETTINGS_WIDTH` wide, with no heading of its own
 `SETTINGS_PADDING` above and below its groups, each group a
 `SETTINGS_HEADING` for its label and its rows. General's panel is
 General's four rows, then Terminal's heading, its Shell and Font rows,
-and on the Mac Option as Meta's row too; Trust's is the Trust group, a
+and on the Mac Option as Meta's row too, then Develop's heading and its
+one row; Trust's is the Trust group, a
 row for its note, one for At launch and one for each member, and Block
-lists' heading and row. Trust's is the taller on both systems, the
-Mac's Option as Meta included, so the window is one size on both. It is no panel of
+lists' heading and row. General's is measured with Terminal shown,
+which it is only while Show Develop menu is on (D289), so turning that
+on never resizes the window (D242); so measured it is the taller on
+both systems, by Option as Meta's row more on the Mac. It is no panel of
 the main window: the layout gives it no place, and the panels closing
 (`close_panels`) or the popup opening leave the panels' rule as it
 was, one panel at a time. This fails if the window is shorter
@@ -14156,18 +14204,20 @@ page's CSS numbers, or a panel's place is given to it.
 #[test]
 fn the_settings_window_is_as_big_as_its_taller_tab() {
     let panel = |groups: u32, rows: u32| SETTINGS_PADDING + groups * SETTINGS_HEADING + rows * SETTINGS_ROW + SETTINGS_PADDING;
-    let general = |mac: u32| panel(2, 4 + 2 + mac);
+    let general = |mac: u32| panel(3, 4 + 2 + mac + 1);
     let trust = panel(2, 2 + MEMBERS.len() as u32) + SETTINGS_LISTS_ROW;
     assert_eq!(trust, panel(2, 6) + SETTINGS_LISTS_ROW, "Trust's note, At launch and its four members, then the lists");
-    assert!(trust > general(1) && general(1) > general(0), "Trust's panel is the taller, the Mac's Option as Meta included");
+    assert!(general(1) > general(0) && general(0) > trust, "General's, Terminal shown, is the taller, on both systems");
+    assert!(panel(2, 4 + 1 + 1) < trust, "General's, Terminal hidden, is shorter than Trust's: the window is sized for it shown");
     for system in [System::Linux, System::Mac] {
         let (width, height) = settings_size(system);
+        let mac = u32::from(system == System::Mac);
         assert_eq!(width, SETTINGS_WIDTH);
-        assert_eq!(height, SETTINGS_TABS + trust, "{system:?}: the tabs and the taller panel");
-        assert!(height >= SETTINGS_TABS + general(u32::from(system == System::Mac)), "{system:?}: General fits too");
+        assert_eq!(height, SETTINGS_TABS + general(mac), "{system:?}: the tabs and the taller panel");
+        assert!(height >= SETTINGS_TABS + trust, "{system:?}: Trust fits too");
     }
-    assert_eq!(settings_size(System::Linux), (400, 430), "the page's CSS has these numbers");
-    assert_eq!(settings_size(System::Mac), settings_size(System::Linux), "one size on both systems");
+    assert_eq!(settings_size(System::Linux), (400, 446), "the page's CSS has these numbers");
+    assert_eq!(settings_size(System::Mac), (400, 490), "Option as Meta's row more");
     assert_eq!(SETTINGS_TABS, 8 + 2 + 26 + 2, "the CSS's tab row: 8 above, a 26-high tab in 2 around it");
 
     let mut ui = sample_ui();
@@ -14423,6 +14473,8 @@ fn the_settings_windows_messages_are_its_own() {
     assert_eq!(parse_settings(r#"{"type":"home","address":""}"#), Some(M::Home { address: String::new() }));
     assert_eq!(parse_settings(r#"{"type":"zoom","level":1.25}"#), Some(M::Zoom { level: 1.25 }));
     assert_eq!(parse_settings(r#"{"type":"option-as-meta","on":true}"#), Some(M::OptionAsMeta { on: true }));
+    assert_eq!(parse_settings(r#"{"type":"develop","on":true}"#), Some(M::Develop { on: true }));
+    assert_eq!(parse_settings(r#"{"type":"develop","on":false}"#), Some(M::Develop { on: false }));
     assert_eq!(parse_settings(r#"{"type":"shell","path":"/bin/zsh"}"#), Some(M::Shell { path: "/bin/zsh".into() }));
     assert_eq!(parse_settings(r#"{"type":"shell","path":""}"#), Some(M::Shell { path: String::new() }));
     assert_eq!(parse_settings(r#"{"type":"terminal-font","family":"Liberation Mono"}"#), Some(M::TerminalFont { family: "Liberation Mono".into() }));
@@ -14469,6 +14521,9 @@ fn the_settings_windows_messages_are_its_own() {
         r#"{"type":"trust-at-launch","value":true}"#,
         r#"{"type":"trust-at-launch"}"#,
         r#"{"type":"option-as-meta","on":1}"#,
+        r#"{"type":"develop","on":"true"}"#,
+        r#"{"type":"develop"}"#,
+        r#"{"type":"develop","on":true,"menu":true}"#,
         r#"{"type":"shell"}"#,
         r#"{"type":"shell","path":["/bin/sh"]}"#,
         r#"{"type":"shell","path":"/bin/sh","args":"-l"}"#,
@@ -14528,10 +14583,13 @@ fn the_pages_trust_lists_are_the_members() {
 The page's tabs (the Human, 2026-12-05) are a tablist of two, General
 then Trust, each a tab naming its panel (`aria-controls`) and named by
 it (`aria-labelledby`), General shown first and the only one in the Tab
-order; General's panel holds the General and Terminal groups, Trust's
+order; General's panel holds the General, Terminal and Develop groups,
+Develop last (D289) and Terminal hidden until the page is told the
+Develop menu is on, Trust's
 the Trust and Block lists groups, and every control is in one of the
 two. This fails if a group is in the wrong tab, a control is outside
-both panels, or the tabs and panels don't name each other.
+both panels, Terminal shows before the state says so, or the tabs and
+panels don't name each other.
 
 ```rust
 #[test]
@@ -14542,7 +14600,7 @@ fn the_settings_pages_tabs_hold_their_groups() {
     assert_eq!(
         tabs.matches(r#"role="tab""#).count(),
         2,
-        "General and Trust, no more (Parts and Develop come later)"
+        "General and Trust, no more: Develop is a group of General's (D289)"
     );
     for (tab, selected, index) in [("general", "true", "0"), ("trust", "false", "-1")] {
         let want = format!(
@@ -14557,9 +14615,15 @@ fn the_settings_pages_tabs_hold_their_groups() {
     let end = body.find("</main>").unwrap();
     assert!(body[trust..].starts_with(r#"id="panel-trust" role="tabpanel" aria-labelledby="tab-trust" hidden>"#), "Trust's hidden at first");
     let at = |id: &str| body.find(&format!(r#"id="{id}""#)).unwrap_or_else(|| panic!("{id}"));
-    for id in ["general-head", "home", "choose-downloads", "zoom", "appearance", "terminal-head", "shell", "terminal-font", "terminal-font-size", "option-as-meta"] {
+    for id in ["general-head", "home", "choose-downloads", "zoom", "appearance", "terminal-head", "shell", "terminal-font", "terminal-font-size", "option-as-meta", "develop-head", "develop"] {
         assert!((general..trust).contains(&at(id)), "{id} is in General's panel");
     }
+    assert!(at("appearance") < at("terminal-head") && at("option-as-meta") < at("develop-head"), "General, Terminal, then Develop last");
+    assert!(
+        body.contains(r#"<div class="group" id="terminal-group" role="group" aria-labelledby="terminal-head" hidden>"#),
+        "Terminal's group hidden until the state says the Develop menu is on"
+    );
+    assert!(body[at("develop")..].starts_with(r#"id="develop" type="checkbox""#), "one toggle, not the Trusted and Secure pair (D291)");
     for id in ["trust-head", "trust-note", "trust-blocking", "trust-at-launch", "lists-head", "check-lists", "lists-updated"] {
         assert!((trust..end).contains(&at(id)), "{id} is in Trust's panel");
     }
