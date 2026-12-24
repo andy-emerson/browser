@@ -22115,6 +22115,11 @@ def scenario_logind_wake():
 #                             "cancelled" (and "paused" on macOS)
 #                   received  bytes received so far
 #                   total     bytes expected, or null if the server didn't say
+#                   reason    why it failed, in words, for a failure the
+#                             list can say (ui.md, DownloadFailure), else null
+#   download-failed {id, domain, code, message}
+#            WebKitGTK's error for a download that ended early (Linux,
+#            wrapper/linux.md), before the list is told.
 #   bar-rects {label, items}
 #            logged in answer to the step ["bar-rects", label]: pane-rects'
 #            script (main.md, "Live steps") run in the bar's view, so items
@@ -22838,6 +22843,85 @@ def panel_items_live(st, label):
     items = e["detail"]["items"]
     return {bar_item_name(i): (i.get("rect"), i.get("visible")) for i in (items if isinstance(items, list) else [])
             if isinstance(i, dict)}
+
+
+def scenario_download_unwritable():
+    """T3 of R1+R2 (B134), on Linux: a download the engine fails as it
+    starts, because it can't make the file, is listed failed with its
+    reason in words, never paused with Resume. The system's Downloads folder
+    (XDG, $HOME/Fetched) is made immutable (chattr +i, which holds for root
+    too, as old-data-folder makes its folder), so WebKitGTK can't create
+    the file. The download is listed failed, naming the file it was to be,
+    with the reason "The file couldn't be created in the downloads
+    folder."; it is never shown paused, and the Downloads tab, opened by
+    real clicks, says "Failed:" and the reason on its row, with no Resume
+    (Linux has none, D101) and Cancel greyed. WebKitGTK's error is its
+    destination error (WebKitDownloadError, 401), the one the list
+    says in words (ui.md, DownloadFailure::from_webkitgtk). Nothing is
+    written in the folder. Then, the folder writable again, a download in
+    the same run finishes, so the failure was the folder's."""
+    reset_server_log()
+    DL_SEEN.clear()
+    home, folder = downloads_home()
+    label = "download-unwritable"
+    reason = "The file couldn't be created in the downloads folder."
+    stuck = subprocess.run(["chattr", "+i", str(folder)], capture_output=True, text=True)
+    check(f"{label}: control: the Downloads folder can be made immutable", stuck.returncode == 0, stuck.stderr)
+    if stuck.returncode != 0:
+        return
+    out = {"button": {}}
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready()):
+            return
+        out["item"] = download(st, dl_url("file", "nowhere.txt", 5000, "U"), "a download into an unwritable folder",
+                               end=("failed", "paused", "finished", "cancelled"))
+        if not out["item"]:
+            return
+        out["opened"] = open_list(st, wid, "the failed download", out["button"])
+        did = out["item"].get("id")
+        out["row"] = notices_until(st, "the failed download's row",
+                                   lambda i: (i.get(f"status-{did}") or {}).get("visible") is True)
+        subprocess.run(["chattr", "-i", str(folder)])
+        out["after"] = download(st, dl_url("file", "afterwards.txt", 3000, "W"), "a download once the folder is writable",
+                                end=("failed", "paused", "finished", "cancelled"))
+
+    try:
+        log = steps_run(None, drive, extra={"HOME": str(home)})
+    finally:
+        subprocess.run(["chattr", "-i", str(folder)])
+    ev = events(log)
+    item = out.get("item") or {}
+    did = item.get("id")
+    check(f"{label}: control: the server was asked for the file",
+          any(x.startswith("/dl/file?name=nowhere.txt") for x in paths()), paths()[-5:])
+    check(f"{label}: the download is listed failed, with its reason in words",
+          item.get("state") == "failed" and item.get("reason") == reason, item)
+    check(f"{label}: ... naming the file it was to be, in the folder",
+          item.get("name") == "nowhere.txt" and item.get("path") and Path(item["path"]) == folder / "nowhere.txt", item)
+    states = [i.get("state") for d in dl_states(ev) for i in dl_items(d) if i.get("id") == did]
+    check(f"{label}: it is never shown paused (no Resume), nor finished", did is not None and states
+          and "paused" not in states and "finished" not in states, states)
+    failed = [e["detail"] for e in ev if e["event"] == "download-failed"]
+    check(f"{label}: WebKitGTK's error is its destination error (WebKitDownloadError, 401)",
+          [(f.get("domain"), f.get("code")) for f in failed if f.get("id") == int(str(did)[1:] or 0)]
+          == [("WebKitDownloadError", 401)], failed)
+    row = out.get("row") or {}
+    status = row.get(f"status-{did}") or {}
+    check(f"{label}: the Downloads tab, opened by real clicks, shows the list", out.get("opened") is not None,
+          out.get("opened"))
+    check(f"{label}: its row says Failed and the reason", status.get("visible") is True
+          and status.get("text") == f"Failed: {reason}", status)
+    check(f"{label}: its row has no Resume, and Cancel greyed",
+          f"resume-{did}" not in row and (row.get(f"cancel-{did}") or {}).get("disabled") is True,
+          {k: v.get("disabled") for k, v in row.items() if str(k).endswith(f"-{did}")})
+    check(f"{label}: nothing was written in the folder", not any(folder.iterdir())
+          or [x.name for x in folder.iterdir()] == ["afterwards.txt"], [x.name for x in folder.iterdir()])
+    after = out.get("after") or {}
+    check(f"{label}: control: once the folder is writable, a download finishes there, whole",
+          after.get("state") == "finished" and after.get("reason") is None
+          and file_text(folder / "afterwards.txt") == dl_body("W", 3000), after)
 
 
 def scenario_right_pane_downloads():
@@ -46655,6 +46739,7 @@ SCENARIOS = {
     "lifecycle": scenario_lifecycle,
     "logind-wake": scenario_logind_wake,
     "downloads": scenario_downloads,
+    "download-unwritable": scenario_download_unwritable,
     "download-buttons": scenario_download_buttons,
     "downloads-panel": scenario_right_pane_downloads,
     "anchoring": scenario_anchoring,

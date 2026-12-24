@@ -10673,6 +10673,50 @@ fn downloads_are_listed_newest_first_and_stay_as_they_ended() {
 }
 ```
 
+A download the engine fails as it starts, because it can't make the
+file, is failed with its reason in words, from each engine's own error:
+WebKit's "cannot create file" and "cannot open file" (`NSURLErrorDomain`
+-3000 and -3001; -3000 is what macOS gave when it refused WebKit the
+Downloads folder, B134) and WebKitGTK's destination error
+(`WebKitDownloadError` 401, which the `download-unwritable` scenario
+sees). Any other error, a connection cut (-1005, WebKitGTK's network
+error 499) or a cancel (-999, 400) among them, or the same code in
+another domain, isn't one, so the download ends as before (paused where
+WebKit can resume it). A failure with its reason ends the item failed,
+with the reason, and nothing after changes it. This fails if a cut
+connection is taken for a file that couldn't be made (it would lose its
+Resume), if -3000 is missed (it would show paused, with a Resume that
+can't work), or if the reason doesn't reach the item.
+
+```rust
+#[test]
+fn a_file_the_engine_cant_make_fails_with_its_reason() {
+    let unwritable = Some(DownloadFailure::Unwritable);
+    assert_eq!(DownloadFailure::from_webkit("NSURLErrorDomain", -3000), unwritable);
+    assert_eq!(DownloadFailure::from_webkit("NSURLErrorDomain", -3001), unwritable);
+    for code in [-999, -1001, -1005, -1009, -3002, -3003, -3006, 0] {
+        assert_eq!(DownloadFailure::from_webkit("NSURLErrorDomain", code), None, "{code}");
+    }
+    assert_eq!(DownloadFailure::from_webkit("WebKitErrorDomain", -3000), None);
+    assert_eq!(DownloadFailure::from_webkitgtk("WebKitDownloadError", 401), unwritable);
+    for code in [400, 499, 0] {
+        assert_eq!(DownloadFailure::from_webkitgtk("WebKitDownloadError", code), None, "{code}");
+    }
+    assert_eq!(DownloadFailure::from_webkitgtk("g-io-error-quark", 401), None);
+    assert_eq!(DownloadFailure::Unwritable.reason(), "The file couldn't be created in the downloads folder.");
+
+    let mut list = DownloadList::default();
+    list.apply(1, DownloadEvent::Started);
+    assert!(list.apply(1, DownloadEvent::Failed(DownloadFailure::Unwritable)));
+    assert!(!list.apply(1, DownloadEvent::State(DownloadState::Paused)), "stays failed");
+    let item = &list.state(true).items[0];
+    assert_eq!((item.state, item.reason.as_deref()), (DownloadState::Failed, Some("The file couldn't be created in the downloads folder.")));
+    list.apply(2, DownloadEvent::Started);
+    list.apply(2, DownloadEvent::State(DownloadState::Failed));
+    assert_eq!(list.state(true).items[0].reason, None, "a failure the engine gave no reason for has none");
+}
+```
+
 What the Downloads tab is sent is the list and whether a download can
 be paused, nothing more: whether the pane is open is the browser's, and
 the page has no use for it (T3's review). This fails if the state

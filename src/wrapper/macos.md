@@ -71,7 +71,7 @@ use objc2_app_kit::{
 use objc2_web_kit::{WKContentRuleList, WKContentRuleListStore, WKDownload, WKWebView};
 use tao::platform::macos::WindowExtMacOS;
 use tao::window::Window;
-use mako::ui::{DownloadEvent, DownloadState, Outline, Rect};
+use mako::ui::{DownloadEvent, DownloadFailure, DownloadState, Outline, Rect};
 use mako::viewer::editor::{Question, Unsaved};
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtMacos, WebViewExtMacOS};
 
@@ -3472,7 +3472,9 @@ whether its
 response's length is known to be the file's (`plain`: an HTTP response
 whose encoding is plain, `plain_encoding` in `wrapper/mod.md`, as on
 Linux; D128), the length the site promised for the whole file
-(`promised`, kept when it is first paused or cut off, below), WebKit's object for it
+(`promised`, kept when it is first paused or cut off, below), why it
+failed, once WebKit has said in an error the list says in words
+(`failure`, `Downloads::failed_with`, below), WebKit's object for it
 (the latest, once resumed), its delegate, and its phase (`Phase`).
 
 The delegate is the front piece of the view that started the download
@@ -3499,6 +3501,7 @@ struct Running {
     saved: Option<PathBuf>,
     plain: bool,
     promised: Option<u64>,
+    failure: Option<DownloadFailure>,
     download: Retained<WKDownload>,
     delegate: Retained<NSObject>,
     phase: Phase,
@@ -3554,7 +3557,7 @@ impl Downloads {
         let url = wry_name(download).unwrap_or_default();
         let phase = Phase::Running(self.watch_progress(id, download, plain));
         let download = download.retain();
-        let entry = Running { id, url, saved: None, plain, promised: None, download, delegate, phase };
+        let entry = Running { id, url, saved: None, plain, promised: None, failure: None, download, delegate, phase };
         self.running.borrow_mut().push(entry);
         (self.report)(id, DownloadEvent::Started);
     }
@@ -3600,12 +3603,14 @@ pub fn download_hooks<'a>(builder: WebViewBuilder<'a>, downloads: &Downloads) ->
             let Some(i) = running.iter().position(ends) else { return };
             let r = running.remove(i);
             drop(running);
-            (end.report)(r.id, DownloadEvent::State(r.end_state(ok)));
+            (end.report)(r.id, r.ended(ok));
         })
 }
 ```
 
-`end_state` is how a download that has ended is shown: finished if the
+`ended` is what a download that has ended is reported as: failed with
+its reason, if WebKit's error gave one (`failure`), and otherwise as
+`end_state` says. `end_state` is how such a download is shown: finished if the
 engine says it finished and, for a plain response, it has every byte the
 site promised; otherwise failed (D128). The bytes it has are the saved
 file's length on disk, where wry has said where it is saved, and
@@ -3630,6 +3635,13 @@ used.
 impl Running {
     fn is_running(&self) -> bool {
         matches!(self.phase, Phase::Running(_) | Phase::Resumed(_))
+    }
+
+    fn ended(&self, ok: bool) -> DownloadEvent {
+        match &self.failure {
+            Some(failure) => DownloadEvent::Failed(failure.clone()),
+            None => DownloadEvent::State(self.end_state(ok)),
+        }
     }
 
     fn end_state(&self, ok: bool) -> DownloadState {
@@ -3732,7 +3744,11 @@ block no data and tell of the data here (unchecked on a Mac which it
 does), and without it Resume would do nothing. It does nothing for one no
 longer followed (one we cancelled), one paused with its data or
 resuming already, or one without resume data, when wry's end hook reports
-it failed.
+it failed. Nor for one WebKit failed because it couldn't make the file
+(`failure`, set by `failed_with` just before): resume data comes with
+that too (B134: macOS refusing WebKit the Downloads folder, error -3000),
+but nothing was written and a Resume would fail the same way, so it ends
+failed, with its reason (T3).
 
 ```rust
 impl Downloads {
@@ -3740,7 +3756,9 @@ impl Downloads {
         let Some(data) = data.filter(|d| d.length() > 0) else { return };
         let cut = {
             let mut running = self.running.borrow_mut();
-            let Some(r) = running.iter_mut().find(|r| std::ptr::eq(&*r.download, download)) else { return };
+            let Some(r) = running.iter_mut().find(|r| std::ptr::eq(&*r.download, download) && r.failure.is_none()) else {
+                return;
+            };
             let cut = match r.phase {
                 Phase::Running(_) | Phase::Resumed(_) => Some(r.id),
                 Phase::Paused(None) => None,
@@ -3752,6 +3770,29 @@ impl Downloads {
         };
         if let Some(id) = cut {
             (self.report)(id, DownloadEvent::State(DownloadState::Paused));
+        }
+    }
+}
+```
+
+`failed_with` reads WebKit's error for a download that ended early, and
+keeps on its entry the failure the list says in words, if the error is
+one (`ui::DownloadFailure::from_webkit`: the file couldn't be made or
+opened), so that its end, wry's or the front piece's, reports it so
+(`ended`). Only the first is kept. In a test-hooks build each error is
+logged (`download-failed`: its domain and code, and whether resume data
+came with it), for the manual check on a Mac.
+
+```rust
+impl Downloads {
+    fn failed_with(&self, download: &WKDownload, error: &NSError, data: Option<&NSData>) {
+        let domain = error.domain().to_string();
+        let code = error.code() as i64;
+        let resumable = data.is_some_and(|d| d.length() > 0);
+        crate::testlog::event!("download-failed", { "domain": domain, "code": code, "resume-data": resumable });
+        let Some(failure) = DownloadFailure::from_webkit(&domain, code) else { return };
+        if let Some(r) = self.running.borrow_mut().iter_mut().find(|r| std::ptr::eq(&*r.download, download)) {
+            r.failure.get_or_insert(failure);
         }
     }
 }
@@ -3836,7 +3877,7 @@ impl Downloads {
             i.map(|i| running.remove(i))
         };
         if let Some(r) = &ended {
-            (self.report)(r.id, DownloadEvent::State(r.end_state(ok)));
+            (self.report)(r.id, r.ended(ok));
         }
         drop(ended);
     }
@@ -4224,7 +4265,9 @@ wry's first, which gives the download wry's download delegate, and then
 the front takes the download's delegate and follows it (`take_download`).
 A download ended early is made paused if WebKit gave resume data
 (`Downloads::interrupted`), before wry hears of it, so that wry's end hook
-passes it over. A download's end, finished or failed, is routed by its
+passes it over, unless WebKit's error says the file couldn't be made
+(`Downloads::failed_with`, read first), which ends it failed, with its
+reason. A download's end, finished or failed, is routed by its
 phase (`Downloads::ends_here`): a resumed one, which wry never saw, and
 any whose end wry 0.57.1 can't take (it unwraps the original request's
 address, which a resumed download hasn't got, and aborted the browser in
@@ -4335,6 +4378,7 @@ define_class!(
             let _kept = Retained::autorelease_ptr(self.retain());
             let downloads = &self.ivars().downloads;
             let ours = downloads.ends_here(download);
+            downloads.failed_with(download, error, data);
             downloads.interrupted(download, data);
             if ours {
                 return downloads.resumed_ended(download, false);

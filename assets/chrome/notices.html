@@ -352,6 +352,8 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
     name.className = "name";
     const status = document.createElement("span");
     status.className = "status";
+    status.dataset.mako = `status-${id}`;
+    status.setAttribute("data-mako-text", "");
     const track = document.createElement("div");
     track.className = "track";
     track.dataset.mako = `progress-${id}`;
@@ -380,7 +382,10 @@ svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width:
       set(r.name, "textContent", item.name ?? "Starting…");
       set(r.name, "title", item.path ?? "");
       const got = item.total ? `${size(item.received)} of ${size(item.total)}` : size(item.received);
-      set(r.status, "textContent", STATES[item.state] ?? (item.state === "paused" ? `Paused, ${got}` : got));
+      // A failure the engine gave a reason for says it (`DownloadFailure`),
+      // as text: the reason is Rust's own sentence.
+      const ended = item.state === "failed" && item.reason ? `Failed: ${item.reason}` : STATES[item.state];
+      set(r.status, "textContent", ended ?? (item.state === "paused" ? `Paused, ${got}` : got));
       // How much has arrived of the whole; full once finished; empty while
       // the whole isn't known.
       const part = item.state === "finished" ? 1 : item.total ? Math.min(1, item.received / item.total) : 0;

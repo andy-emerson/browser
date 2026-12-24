@@ -6372,7 +6372,9 @@ run, as `DownloadEvent`s:
 - `Progress`: how many bytes have arrived, and of how many, if the server
   said;
 - `State`: it was paused or runs again (macOS), or it ended: finished,
-  failed or cancelled.
+  failed or cancelled;
+- `Failed`: it ended failed for a reason the list says in words
+  (`DownloadFailure`, below), which `State(Failed)` leaves unsaid.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -6381,6 +6383,52 @@ pub enum DownloadEvent {
     Saving(std::path::PathBuf),
     Progress { received: u64, total: Option<u64> },
     State(DownloadState),
+    Failed(DownloadFailure),
+}
+```
+
+A download that fails as it starts, because the engine can't make its
+file, is failed with its reason (`DownloadFailure`), never paused: there
+is nothing to resume, since nothing was written, and Resume would only
+fail again the same way (B134). Each engine says so in its own error,
+read by the wrapper and told apart here, so the tests can give each
+engine's errors without the engine:
+
+- WebKit on macOS (`from_webkit`): `NSURLErrorDomain`'s "cannot create
+  file" (-3000) and "cannot open file" (-3001), from Foundation's
+  `NSURLError.h`. -3000 is what macOS gave when it refused WebKit the
+  Downloads folder (B134, seen on a Mac on 2026-12-24); WebKit gives
+  resume data with it all the same, which made it paused before.
+- WebKitGTK on Linux (`from_webkitgtk`): `WebKitDownloadError`'s
+  destination error (`WEBKIT_DOWNLOAD_ERROR_DESTINATION`, 401), which it
+  gives when it can't make the file (the `download-unwritable` scenario
+  logs it).
+
+Every other error is not one of these, so the download ends as it did:
+paused with Resume where WebKit can go on with it (a connection cut,
+D128), failed with no reason otherwise. The reason names no path: the
+list's line is narrow, and the file's path is the item's own.
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DownloadFailure {
+    Unwritable,
+}
+
+impl DownloadFailure {
+    pub fn reason(&self) -> String {
+        match self {
+            DownloadFailure::Unwritable => "The file couldn't be created in the downloads folder.".to_string(),
+        }
+    }
+
+    pub fn from_webkit(domain: &str, code: i64) -> Option<DownloadFailure> {
+        (domain == "NSURLErrorDomain" && matches!(code, -3000 | -3001)).then_some(DownloadFailure::Unwritable)
+    }
+
+    pub fn from_webkitgtk(domain: &str, code: i32) -> Option<DownloadFailure> {
+        (domain == "WebKitDownloadError" && code == 401).then_some(DownloadFailure::Unwritable)
+    }
 }
 ```
 
@@ -6408,8 +6456,9 @@ impl DownloadState {
 
 An item of the list: its id (`d` and the wrapper's number), the file's
 name as saved and its whole path (both `None` until the engine has
-decided it), its state, the bytes received, and the bytes expected, `None`
-when the server didn't say.
+decided it), its state, the bytes received, the bytes expected, `None`
+when the server didn't say, and why it failed, in words, for a failure
+the list can say (`DownloadFailure::reason`), `None` otherwise.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -6420,6 +6469,7 @@ pub struct DownloadItem {
     pub state: DownloadState,
     pub received: u64,
     pub total: Option<u64>,
+    pub reason: Option<String>,
 }
 ```
 
@@ -6455,7 +6505,8 @@ changes the listed download, through `change`: an event for a download the
 list doesn't hold changes nothing, and so does any event after a download's
 end, so an ended download stays as it ended. A path names the item by its last
 part, as the file's name; a path without one (never given by the engine)
-keeps the name unset.
+keeps the name unset. A failure with its reason ends it failed, with the
+reason.
 
 ```rust
 impl DownloadList {
@@ -6463,7 +6514,15 @@ impl DownloadList {
         let id = format!("d{n}");
         match event {
             DownloadEvent::Started => {
-                let item = DownloadItem { id, name: None, path: None, state: DownloadState::Running, received: 0, total: None };
+                let item = DownloadItem {
+                    id,
+                    name: None,
+                    path: None,
+                    state: DownloadState::Running,
+                    received: 0,
+                    total: None,
+                    reason: None,
+                };
                 self.items.insert(0, item);
                 true
             }
@@ -6476,6 +6535,10 @@ impl DownloadList {
                 item.total = total;
             }),
             DownloadEvent::State(state) => self.change(&id, |item| item.state = state),
+            DownloadEvent::Failed(failure) => self.change(&id, |item| {
+                item.state = DownloadState::Failed;
+                item.reason = Some(failure.reason());
+            }),
         }
     }
 
