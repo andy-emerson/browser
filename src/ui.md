@@ -2562,12 +2562,14 @@ a row of tabs at its top, `SETTINGS_TABS` tall, General and Trust, and
 under it the shown tab's panel, `SETTINGS_PADDING` above and below its
 groups, each group a `SETTINGS_HEADING` for its small label and its
 rows. General's panel holds General, a `SETTINGS_ROW` for each of Home
-address, Downloads folder, Default zoom and Appearance; Terminal, one
-for Shell, one for Font (the family's list and the size's beside it, on
-one row), and on the Mac only one for Option as Meta; and last Develop,
-one for Show Develop menu. Terminal shows only while Show Develop menu
-is on (D289), and General's panel is measured with it shown, so turning
-the setting on or off never changes the window's size either (D242).
+address, Downloads folder, Default zoom and Appearance; Develop, one
+for Show Develop menu; and last Terminal, one for Shell, one for Font
+(the family's list and the size's beside it, on one row), and on the
+Mac only one for Option as Meta. Terminal shows only while Show Develop
+menu is on (D289), below the toggle, so the toggle stays where it is as
+Terminal comes and goes, and General's panel is measured with it shown,
+so turning the setting on or off never changes the window's size either
+(D242).
 Trust's holds Trust, one for its
 note, one for At launch and one for each member of the trust switch
 (`MEMBERS`), then Block lists, `SETTINGS_LISTS_ROW` for their check,
@@ -3833,7 +3835,8 @@ Today's kinds:
   the account can run (`viewer::runnable_shell`: not there, not a file,
   not executable), so the terminal runs the account's shell instead.
   It names the setting's path, why, and the shell run, and where the
-  setting is. Acknowledge-only: it tells of the terminal that started,
+  setting is, in words true whether or not Show Develop menu is on
+  (the Terminal group shows only while it is, D289). Acknowledge-only: it tells of the terminal that started,
   and each terminal started so tells again, merging as identical
   notices do.
 - **`SettingMissing`**: an older `settings.toml` lacked At launch or a
@@ -4040,7 +4043,7 @@ impl NoticeKind {
             NoticeKind::PasswordRefused => "An address typed with a password before its host isn't opened. Passwords in addresses, in Settings, chooses when it is.".to_string(),
             NoticeKind::SignInSent { site, name } => format!("Sent your sign-in to {site} as {name}"),
             NoticeKind::ShellFellBack { shell, why, fallback } => format!(
-                "{shell:?} {why}, so the new terminal runs your account's shell, {fallback}. Shell is in Settings, General."
+                "{shell:?} {why}, so the new terminal runs your account's shell, {fallback}. Shell is in Settings, General, under Terminal, which shows while Show Develop menu is on."
             ),
             NoticeKind::SettingMissing(Missing::TrustAtLaunch) => {
                 "Mako needs your choice for At launch. Until you choose, Mako starts untrusted.".to_string()
@@ -11881,9 +11884,9 @@ Page Source, Empty Caches, Disable Caches (a check-mark item), User
 Agent (a submenu of seven, one checked, `UserAgent`: the same list on
 every system) and Open Terminal. The Develop menu's are
 `Command::develop`: in the menus only while Show Develop menu is on
-(`Settings::develop`, under "The menus"). As built they reach main's
-stubs, which log and do nothing (`main.md`, "The browser's commands"):
-what each does comes with its own task.
+(`Settings::develop`, under "The menus"). These commands aren't built
+yet: each reaches a stub of main's, which logs and does nothing
+(`main.md`, "The browser's commands").
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -11907,18 +11910,6 @@ impl UserAgent {
         UserAgent::Edge,
         UserAgent::Firefox,
     ];
-
-    pub fn key(self) -> &'static str {
-        match self {
-            UserAgent::Default => "default",
-            UserAgent::SafariMac => "safari-mac",
-            UserAgent::SafariIphone => "safari-iphone",
-            UserAgent::SafariIpad => "safari-ipad",
-            UserAgent::Chrome => "chrome",
-            UserAgent::Edge => "edge",
-            UserAgent::Firefox => "firefox",
-        }
-    }
 
     pub fn title(self) -> &'static str {
         match self {
@@ -12239,14 +12230,14 @@ Linux, where each has one: Show Web Inspector ⌥⌘I and Ctrl+Shift+I,
 Show JavaScript Console ⌥⌘C and Ctrl+Shift+J, Show Page Source ⌥⌘U and
 Ctrl+U, Empty Caches ⌥⌘E on the Mac (Chrome has no key for it, so
 Linux has none). Open Terminal is ⌥⌘T beside them on the Mac, and
-Ctrl+Shift+` on Linux, VS Code's key for a new terminal; the platform
-reads Shift+` as the character it types, `~` (`linux.md`, `chord_of`),
-so the chord is Ctrl+Shift with `~`. Open File… (D290) is ⌘O and Ctrl+O,
+Ctrl+Shift+`` ` `` on Linux, VS Code's key for a new terminal: the key
+left of 1, by its place, whatever the layout types there with Shift
+(`linux.md`, `chord_of`, as D166 maps commands by physical key). Open File… (D290) is ⌘O and Ctrl+O,
 every browser's. Disable Caches, the User Agent's items and New
 Document have none (⌘N and Ctrl+N stay New Window's in every browser,
 and Mako has no windows: D166 leaves them unused). Each key was checked
 free here: no other command has I, C, U, E or T with ⌥⌘, nor O with ⌘
-alone or Ctrl alone, nor I, J or `~` with Ctrl+Shift, nor U with Ctrl
+alone or Ctrl alone, nor I, J or `` ` `` with Ctrl+Shift, nor U with Ctrl
 alone; none of them is in the reserved set (`Command::reserved`, which
 is unchanged), so a page takes Ctrl+Shift+I, Ctrl+Shift+J, Ctrl+U and
 Ctrl+O first on Linux, as in Chrome. That these are Safari's and
@@ -12321,7 +12312,7 @@ pub fn chord(system: System, command: Command) -> Option<Chord> {
         Command::EmptyCaches if mac => (Key::Char('e'), mods(false, false, true, true)),
         Command::EmptyCaches => return None,
         Command::OpenTerminal if mac => (Key::Char('t'), mods(false, false, true, true)),
-        Command::OpenTerminal => (Key::Char('~'), accel(true)),
+        Command::OpenTerminal => (Key::Char('`'), accel(true)),
     };
     Some(Chord { key, mods })
 }
@@ -12711,8 +12702,7 @@ const DEVELOP_MENU: &[Option<Command>] = &[
 ];
 
 const MAC_MENUS: Menus = &[
-    (
-"File", FILE_MENU),
+    ("File", FILE_MENU),
     ("Edit", &[Some(Command::Find), Some(Command::FindNext), Some(Command::FindPrevious), Some(Command::UseSelectionForFind)]),
     (
         "View",
@@ -12753,8 +12743,7 @@ const MAC_MENUS: Menus = &[
 ];
 
 pub const BUTTON_MENU: Menus = &[
-    (
-"File", FILE_MENU),
+    ("File", FILE_MENU),
     ("Edit", &[Some(Command::Find), Some(Command::FindNext), Some(Command::FindPrevious)]),
     (
         "View",
@@ -12987,8 +12976,8 @@ where the Mac greys them and the ☰ menu leaves them out; the others are
 for every kind, and always apply. New Document and Open File… always
 apply. Two kinds of item carry a mark (`checked`): Disable Caches, a
 check mark while caches are off, and the User Agent's seven, the one
-in use checked, as Safari marks them. Until those are built (T14 and
-T15) nothing changes them, so Disable Caches is unchecked and Default is
+in use checked, as Safari marks them. Caches and the User Agent aren't
+built yet, so nothing changes them: Disable Caches is unchecked and Default is
 the one checked.
 
 `menu_applies` says whether a command's item is in this system's menus

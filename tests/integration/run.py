@@ -20307,7 +20307,7 @@ MENU_KEYS = {
     "toggle-favorite": "Ctrl+D", "toggle-lane-favorite": "Ctrl+Shift+D", "clear-browsing-data": "", "next-row": "Ctrl+Tab",
     "previous-row": "Ctrl+Shift+Tab", "settings": "Ctrl+,", "keyboard-shortcuts": "", "open-as-table": "", "quit": "Ctrl+Q",
     "new-document": "", "open-file": "Ctrl+O", "show-web-inspector": "Ctrl+Shift+I", "show-javascript-console": "Ctrl+Shift+J",
-    "show-page-source": "Ctrl+U", "empty-caches": "", "disable-caches": "", "open-terminal": "Ctrl+Shift+~",
+    "show-page-source": "Ctrl+U", "empty-caches": "", "disable-caches": "", "open-terminal": "Ctrl+Shift+`",
     **{f"user-agent-{a}": "" for a in USER_AGENTS},
 }
 CLEAR_PANEL = [(1200 - 360) // 2, 44 + 12, 360, 240]
@@ -20933,12 +20933,12 @@ def scenario_develop_menu():
        header goes back to Develop, the keyboard on the User Agent row. A
        real click on Empty Caches runs its stub and closes the menu.
        Keyboard Shortcuts lists the Develop keys among a page's. The keys
-       now reach their stubs: Ctrl+Shift+I (T13), Ctrl+U (T13),
-       Ctrl+Shift+` (T12).
+       now reach their stubs: Ctrl+Shift+I, Ctrl+Shift+J, Ctrl+U and
+       Ctrl+Shift+`.
     3. On the launcher (New lane), Develop on: Develop shows no inspector
        item (D220: web pages only), and Ctrl+Shift+I does nothing there.
     4. File holds New Document and Open File… on the launcher, each
-       reaching its stub (T16) by a real click.
+       reaching its stub by a real click.
 
     Fails on the code before T11: there are no Develop commands, no
     Develop submenu and no stubs."""
@@ -21088,7 +21088,7 @@ def scenario_develop_menu():
                                                                          "show-page-source", "open-terminal")}
     check(f"{label}: ... each with its key", dkeys == {c: MENU_KEYS[c] for c in dkeys}, dkeys)
     disable = (dev or {}).get("item-disable-caches") or {}
-    check(f"{label}: ... Disable Caches carries its mark, unchecked (nothing sets it yet: T14)",
+    check(f"{label}: ... Disable Caches carries its mark, unchecked (nothing sets it yet: not built)",
           disable.get("role") == "menuitemcheckbox" and disable.get("ariachecked") == "false", disable)
     ua = (dev or {}).get("submenu-user-agent") or {}
     check(f"{label}: ... the User Agent's row opens a menu", ua.get("haspopup") == "menu", ua)
@@ -21097,7 +21097,7 @@ def scenario_develop_menu():
     check(f"{label}: the User Agent's row opens its own level: its header and its seven, as tall as its rows", ok, what)
     marks = [((agents or {}).get(f"item-user-agent-{a}") or {}).get("ariachecked") for a in USER_AGENTS]
     roles = {((agents or {}).get(f"item-user-agent-{a}") or {}).get("role") for a in USER_AGENTS}
-    check(f"{label}: ... each a menuitemcheckbox, Default the one checked (nothing changes it yet: T15)",
+    check(f"{label}: ... each a menuitemcheckbox, Default the one checked (nothing changes it yet: not built)",
           roles == {"menuitemcheckbox"} and marks == ["true"] + ["false"] * 6, (roles, marks))
     hdr = (agents or {}).get("back") or {}
     check(f"{label}: ... its header goes back from User Agent", hdr.get("label") == "Back from User Agent", hdr)
@@ -21105,16 +21105,15 @@ def scenario_develop_menu():
     ok, what = menu_level_ok(back, place, "Develop", state)
     check(f"{label}: ... to Develop, the keyboard on the User Agent's row", ok and seen.get("back focus") in (None, "submenu-user-agent"),
           (what, seen.get("back focus")))
-    check(f"{label}: a real click on Empty Caches runs its stub (T14) and closes the menu",
-          (seen.get("empty caches") or {}).get("detail", {}).get("task") == "T14" and bool(seen.get("empty closed")),
+    check(f"{label}: a real click on Empty Caches runs its stub and closes the menu",
+          bool(seen.get("empty caches")) and bool(seen.get("empty closed")),
           seen.get("empty caches"))
     want = SHORTCUT_PAGE_KEYS[:-2] + SHORTCUT_DEVELOP_KEYS + SHORTCUT_PAGE_KEYS[-2:]
     check(f"{label}: Keyboard Shortcuts lists the Develop keys while it is on", seen.get("on shortcuts") == want,
           seen.get("on shortcuts"))
-    tasks = {"inspector": "T13", "console": "T13", "source": "T13", "terminal": "T12"}
-    for name, key, _ in keys:
+    for name, key, command in keys:
         got = (seen.get(f"on {name}") or {}).get("detail") or {}
-        check(f"{label}: on, {key} reaches its stub ({tasks[name]})", got.get("task") == tasks[name], got)
+        check(f"{label}: on, {key} reaches its stub", got.get("command") == command, got)
     lk, le = seen.get("launcher state") or (set(), set())
     inspect = {"show-web-inspector", "show-javascript-console", "show-page-source"}
     check(f"{label}: on the launcher, the inspector items are for no kind (D220: web pages only), the rest apply",
@@ -21126,7 +21125,7 @@ def scenario_develop_menu():
     check(f"{label}: ... and Ctrl+Shift+I does nothing there", bool(seen.get("launcher inert")))
     for command in ("new-document", "open-file"):
         got = (seen.get(command) or {}).get("detail") or {}
-        check(f"{label}: File's {command} runs its stub (T16) by a real click", got.get("task") == "T16", got)
+        check(f"{label}: File's {command} runs its stub by a real click", got.get("command") == command, got)
     stubs = [e["detail"]["command"] for e in ev if e["event"] == "stub"]
     check(f"{label}: control: each stub ran once for each time it was asked",
           sorted(stubs) == sorted(["empty-caches", "show-web-inspector", "show-javascript-console", "show-page-source",
@@ -21428,7 +21427,7 @@ SHORTCUT_PAGE_KEYS = [
 # The Develop menu's keys, listed only while Show Develop menu is on
 # (D289), after Clear Browsing Data…'s place (it has none), in a page.
 SHORTCUT_DEVELOP_KEYS = [("show-web-inspector", "Ctrl+Shift+I"), ("show-javascript-console", "Ctrl+Shift+J"),
-                         ("show-page-source", "Ctrl+U"), ("open-terminal", "Ctrl+Shift+~")]
+                         ("show-page-source", "Ctrl+U"), ("open-terminal", "Ctrl+Shift+`")]
 # In a terminal on Linux only the way out reaches Mako (G33).
 SHORTCUT_TERMINAL_KEYS = [("next-row", "Ctrl+Page Down"), ("previous-row", "Ctrl+Page Up")]
 # Home is among them (d097dd6): while home is an address it opens it there.
@@ -31757,7 +31756,7 @@ SETTINGS_SIZE = (400, 38 + 8 + 3 * 28 + 7 * 44 + 8)
 # only while Show Develop menu is on (D289; SETTINGS_SHOWN_GROUPS, the
 # groups shown with it off).
 SETTINGS_TABS = ("general", "trust")
-SETTINGS_TAB_GROUPS = {"general": (("general-head", "General"), ("terminal-head", "Terminal"), ("develop-head", "Develop")),
+SETTINGS_TAB_GROUPS = {"general": (("general-head", "General"), ("develop-head", "Develop"), ("terminal-head", "Terminal")),
                        "trust": (("trust-head", "Trust"), ("lists-head", "Block lists"))}
 SETTINGS_GROUPS = SETTINGS_TAB_GROUPS["general"] + SETTINGS_TAB_GROUPS["trust"]
 SETTINGS_SHOWN_GROUPS = {t: tuple(g for g in gs if g[0] != "terminal-head") for t, gs in SETTINGS_TAB_GROUPS.items()}
@@ -32442,8 +32441,8 @@ def scenario_settings():
     # Its groups (M6 T35): each labelled by a small heading, shown inside
     # the window above its rows, in order; Terminal's hidden on Linux.
     labelled = re.findall(r'role="group" aria-labelledby="([\w-]+)"', page)
-    check(f"{label}: its rows are in labelled groups (role=group, aria-labelledby): General, Terminal, Develop, Trust, "
-          "Block lists", labelled == ["general-head", "terminal-head", "develop-head", "trust-head", "lists-head"], labelled)
+    check(f"{label}: its rows are in labelled groups (role=group, aria-labelledby): General, Develop, Terminal, Trust, "
+          "Block lists", labelled == ["general-head", "develop-head", "terminal-head", "trust-head", "lists-head"], labelled)
     check(f"{label}: Terminal's group isn't shown while Show Develop menu is off (D289), the default",
           (items.get("div#terminal-group") or {}).get("visible") is False
           and all((items.get(n) or {}).get("visible") is False for n in SETTINGS_TERMINAL_CONTROLS),
@@ -34591,16 +34590,16 @@ def scenario_terminal_settings():
 
 def scenario_settings_develop():
     """Settings › General › Develop (D289, D242, D291): one toggle, Show
-    Develop menu, last in General, off by default; the Terminal group
-    shows only while it is on, and the window is sized for it on, so
-    toggling never resizes it.
+    Develop menu, after General's own group, off by default; the Terminal
+    group, below it, shows only while it is on, so the toggle stays put,
+    and the window is sized for it on, so toggling never resizes it.
 
     1. A first launch (no settings.toml): Settings opens at General with
        the Develop group's toggle shown, unchecked, inside the window,
-       last of General's controls, and no Terminal group. A real click on
-       the toggle turns it on: the message is handled, saved
-       (develop = true, version 5), and the Terminal group shows, inside
-       the window; the window's size is the same before and after, and
+       last of General's controls shown, and no Terminal group. A real
+       click on the toggle turns it on: the message is handled, saved
+       (develop = true, version 5), and the Terminal group shows below
+       the toggle, inside the window, the toggle where it was; the window's size is the same before and after, and
        is SETTINGS_SIZE.
     2. Relaunched on the same data: the state says on, the toggle is
        checked and the Terminal group shown. A real click turns it off:
@@ -34659,7 +34658,7 @@ def scenario_settings_develop():
           all(ok for _, ok, _ in inside_all(off, ["input#develop", "div#develop-head"], SETTINGS_PLACE))
           and dev.get("group") == "develop-head" and dev.get("tag") == "input", dev)
     tops = [((off.get(n) or {}).get("rect") or [None, None])[1] for n in SETTINGS_TAB_CONTROLS["general"]]
-    check(f"{label}: ... last of General's controls, below every other",
+    check(f"{label}: ... last of General's controls shown, below every other",
           all(isinstance(t, (int, float)) for t in tops) and all(t < tops[-1] for t in tops[:-1])
           and SETTINGS_TAB_CONTROLS["general"][-1] == "input#develop", list(zip(SETTINGS_TAB_CONTROLS["general"], tops)))
     check(f"{label}: ... and the Terminal group isn't shown", all((off.get(n) or {}).get("visible") is False for n in terminal),
@@ -34668,6 +34667,10 @@ def scenario_settings_develop():
           all(ok for _, ok, _ in inside_all(on, SETTINGS_TERMINAL_CONTROLS, SETTINGS_PLACE))
           and (on.get("input#develop") or {}).get("checked") is True,
           inside_all(on, SETTINGS_TERMINAL_CONTROLS, SETTINGS_PLACE))
+    box_off, box_on = dev.get("rect"), (on.get("input#develop") or {}).get("rect")
+    shell = (on.get("input#shell") or {}).get("rect")
+    check(f"{label}: ... the toggle stays where it was, and Terminal shows below it",
+          bool(box_off) and box_on == box_off and bool(shell) and shell[1] > box_on[1] + box_on[3], (box_off, box_on, shell))
     geo_off, geo_on = seen.get("geo off"), seen.get("geo on")
     check(f"{label}: ... and the window keeps its size, SETTINGS_SIZE (D242)",
           bool(geo_off) and bool(geo_on) and tuple(geo_off[2:]) == SETTINGS_SIZE and geo_on == geo_off, (geo_off, geo_on))

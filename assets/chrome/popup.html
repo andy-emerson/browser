@@ -350,6 +350,9 @@ td .first { color: var(--muted); font-size: 12px; margin-left: 6px; }
   }
 
   // Called by Rust. Only displayed, never trusted back.
+  // The shortcuts last drawn, so a new list (Show Develop menu turned on
+  // or off while the panel is open) is drawn again, and the same one isn't.
+  let shown = null;
   window.mako = {
     show(state, w, h, seq) {
       const changed = state.kind !== kind;
@@ -357,7 +360,8 @@ td .first { color: var(--muted); font-size: 12px; margin-left: 6px; }
       for (const [k, el] of Object.entries(sections)) el.hidden = k !== kind;
       if (kind === "menu") renderMenu(state);
       else if (kind === "clear-data" && changed) renderClear(state);
-      else if (kind === "shortcuts" && changed) renderShortcuts(state);
+      else if (kind === "shortcuts" && (changed || JSON.stringify(state) !== shown)) renderShortcuts(state);
+      shown = kind === "shortcuts" ? JSON.stringify(state) : null;
       if (changed) {
         if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
         if (kind === "clear-data") $("clear-go").focus();

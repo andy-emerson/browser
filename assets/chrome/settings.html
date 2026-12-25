@@ -9,8 +9,9 @@
    window (ui.md, settings_size). The window's title bar says Settings,
    so the page has no heading of its own. A row of tabs at its top
    (the Human, 2026-12-05), General and Trust, shows one panel at a time:
-   General holds the General, Terminal and Develop groups (Terminal shown
-   only while Show Develop menu is on, D289), Trust the Trust and
+   General holds the General, Develop and Terminal groups (Terminal shown
+   only while Show Develop menu is on, D289, below its toggle so the
+   toggle stays where it is), Trust the Trust and
    Block lists groups, each group under a small label. Its sizes are
    ui.md's: the tab row SETTINGS_TABS (8 above a 26-high tab in 2 of
    the control's grey all round), then SETTINGS_PADDING above and below
@@ -126,6 +127,16 @@ button:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid 
       <option value="dark">Dark</option></select></div>
   </div>
   </div>
+  <!-- The Develop menu (D289): one toggle, not the Trusted and Secure
+       pair, which is for privacy and safety settings only (D291). -->
+  <div class="group" role="group" aria-labelledby="develop-head">
+  <div class="group-head" id="develop-head">Develop</div>
+  <div class="setting">
+    <label class="name" for="develop">Show Develop menu</label>
+    <div class="control"><input id="develop" type="checkbox"
+      title="The Develop menu: the Web Inspector, the caches, the User Agent and Open Terminal. On, the Terminal settings show below."></div>
+  </div>
+  </div>
   <!-- The terminal's: its Shell, as a full path, and its
        Font, the family's list and the size's on one row; Option as Meta
        is the Mac's only, its row hidden elsewhere. The group shows only
@@ -151,16 +162,6 @@ button:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid 
     <label class="name" for="option-as-meta">Option as Meta</label>
     <div class="control"><input id="option-as-meta" type="checkbox"
       title="Off, Option types characters, as in other Mac terminals."></div>
-  </div>
-  </div>
-  <!-- The Develop menu (D289): one toggle, not the Trusted and Secure
-       pair, which is for privacy and safety settings only (D291). -->
-  <div class="group" role="group" aria-labelledby="develop-head">
-  <div class="group-head" id="develop-head">Develop</div>
-  <div class="setting">
-    <label class="name" for="develop">Show Develop menu</label>
-    <div class="control"><input id="develop" type="checkbox"
-      title="The Develop menu: the Web Inspector, the caches, the User Agent and Open Terminal. On, the Terminal settings show here too."></div>
   </div>
   </div>
   </div>

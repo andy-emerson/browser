@@ -191,7 +191,10 @@ Shift+`[` is `{` with Shift, which no command uses. A character that
 isn't ASCII (a Cyrillic or Greek letter) is the key at the same place on
 a US keyboard, by its keycode, so Ctrl and the key where T is are New
 row on a Cyrillic layout (round 2), and Cyrillic `т`, at the US N
-(keycode 57), is N, not T. Shift+Tab, which X reports as `ISO_Left_Tab`, is Tab with Shift; Page
+(keycode 57), is N, not T. The key left of 1 (keycode 49) is `` ` `` by
+its place, Shift or not, whatever the layout types there (`~` on a US
+layout, `¬` on a UK one, `°` on a German one, `|` on an Italian one), so
+Ctrl+Shift+`` ` `` is Open Terminal on each (`ui::command`). Shift+Tab, which X reports as `ISO_Left_Tab`, is Tab with Shift; Page
 Up and Page Down, the keypad's too (without Num Lock), are those keys
 (the way out of a terminal, G33); Alt
 is GDK's Mod1 and Super is ⌘'s place (`command`); the modifiers that
@@ -236,10 +239,18 @@ fn a_gdk_key_is_its_chord() {
         (keys::Control_L, 37, M::CONTROL_MASK, None),
         (keys::Shift_L, 50, M::empty(), None),
         (keys::F5, 71, M::empty(), None),
+        (keys::grave, 49, M::CONTROL_MASK, Some(Chord { key: Key::Char('`'), mods: mods(true, false, false, false) })),
     ];
     for (keyval, keycode, state, want) in cases {
         assert_eq!(chord_of(keyval, keycode, state), want, "{keyval:?} {keycode} {state:?}");
     }
+    let open_terminal = Some(Chord { key: Key::Char('`'), mods: mods(true, true, false, false) });
+    for (layout, keyval) in [("US", keys::asciitilde), ("UK", keys::notsign), ("German", keys::degree), ("Italian", keys::bar)] {
+        let chord = chord_of(keyval, 49, M::CONTROL_MASK | M::SHIFT_MASK);
+        assert_eq!(chord, open_terminal, "{layout}: the key left of 1, by its place");
+        assert_eq!(chord.and_then(|c| crate::ui::command(crate::ui::System::Linux, c)), Some(crate::ui::Command::OpenTerminal), "{layout}");
+    }
+    assert_eq!(chord_of(keys::asciitilde, 56, M::CONTROL_MASK | M::SHIFT_MASK).map(|c| c.key), Some(Key::Char('~')), "a ~ elsewhere is itself");
 }
 ```
 

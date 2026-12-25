@@ -4475,11 +4475,11 @@ Close row never comes from Settings, so it still closes a lane.
 - **New Document** and **Open File…** (D290), and the Develop menu's
   (D289): **Show Web Inspector**, **Show JavaScript Console**, **Show
   Page Source**, **Empty Caches**, **Disable Caches**, the **User
-  Agent**'s seven and **Open Terminal**, reach stubs that log a `stub`
-  event (the command and the task that builds it) and do nothing:
-  `open_terminal_stub` (T12), `inspector_stub` (T13, the three inspector
-  items), `caches_stub` (T14, Empty and Disable Caches), `user_agent_stub`
-  (T15), and `new_document_stub` and `open_file_stub` (T16). A Develop
+  Agent**'s seven and **Open Terminal**, aren't built yet: each reaches
+  a stub that logs a `stub` event naming the command and does nothing
+  (`open_terminal_stub`; `inspector_stub`, the three inspector items;
+  `caches_stub`, Empty and Disable Caches; `user_agent_stub`;
+  `new_document_stub` and `open_file_stub`). A Develop
   command acts only while its item is in the menus and applies
   (`ui::Ui::menu_applies`): never while Show Develop menu is off, and the
   inspector items only on a web page, so their keys do nothing
@@ -4491,7 +4491,8 @@ Close row never comes from Settings, so it still closes a lane.
 While a page is full screen in the main window (Linux, D20), the
 commands that would change what is shown (New, Reopen, Open address, the
 pane and its tabs, the downloads, Home, Next and Previous, Settings…, and the two panels) do nothing: the page has
-the whole window. Close row ends full screen with the page, Reload,
+the whole window. So do New Document, Open File… and every Develop
+command, outside D166's list of those that act in full screen. Close row ends full screen with the page, Reload,
 Stop, Back and Forward act on it, and Quit quits, as in a browser.
 
 ```rust
@@ -4597,35 +4598,34 @@ impl Browser {
         }
     }
 
-    // The commands still to build: each logs and does nothing, until its
-    // task replaces it (the stub's `task`).
+    // The commands not yet built: each logs and does nothing.
     fn open_terminal_stub(&self) {
-        testlog::event!("stub", { "command": ui::Command::OpenTerminal.name(), "task": "T12" });
+        testlog::event!("stub", { "command": ui::Command::OpenTerminal.name() });
     }
 
     fn inspector_stub(&self, command: ui::Command) {
-        testlog::event!("stub", { "command": command.name(), "task": "T13" });
+        testlog::event!("stub", { "command": command.name() });
     }
 
     // A marked item (Disable Caches, the User Agent's) toggles its own
     // check as it is chosen on the Mac (muda's check item): the menus are
     // told their state again, so each mark is the state's.
     fn caches_stub(&self, command: ui::Command) {
-        testlog::event!("stub", { "command": command.name(), "task": "T14" });
+        testlog::event!("stub", { "command": command.name() });
         self.show_menus();
     }
 
     fn user_agent_stub(&self, agent: ui::UserAgent) {
-        testlog::event!("stub", { "command": ui::Command::UserAgent(agent).name(), "task": "T15" });
+        testlog::event!("stub", { "command": ui::Command::UserAgent(agent).name() });
         self.show_menus();
     }
 
     fn new_document_stub(&self) {
-        testlog::event!("stub", { "command": ui::Command::NewDocument.name(), "task": "T16" });
+        testlog::event!("stub", { "command": ui::Command::NewDocument.name() });
     }
 
     fn open_file_stub(&self) {
-        testlog::event!("stub", { "command": ui::Command::OpenFile.name(), "task": "T16" });
+        testlog::event!("stub", { "command": ui::Command::OpenFile.name() });
     }
 
     fn show_tab(&mut self, tab: ui::Tab) {
@@ -4727,7 +4727,9 @@ The menus' state shown is logged for the tests (`menus`, each item's
 command, title, whether it is for the active viewer's kind and whether
 it is enabled). While
 the ☰ menu is open it is sent its items too (`push_popup`), so it
-greys as the active viewer changes under it.
+greys as the active viewer changes under it; and while Keyboard
+Shortcuts is open it is sent its lists again, so it follows Show
+Develop menu (`push_popup` sends nothing when the state is unchanged).
 
 ```rust
 impl Browser {
@@ -4742,7 +4744,7 @@ impl Browser {
             },
         );
         self.menus.show(&items, self.ui.settings.develop);
-        if self.ui.popup() == Some(ui::Popup::Menu) {
+        if matches!(self.ui.popup(), Some(ui::Popup::Menu | ui::Popup::Shortcuts)) {
             self.push_popup();
         }
     }
@@ -11943,7 +11945,7 @@ its `aria-expanded` (`expanded`: the ☰ button's while its menu is open,
 M6 T20), its `aria-selected` and `tabindex` (`selected`, `tabindex`: the
 pane's tabs, M6 T36), its `role`, its `aria-haspopup` (`haspopup`:
 the ☰ menu's submenu rows), its `aria-checked` (`ariachecked`: the ☰
-menu's marked items, T11), whether its content is taller than its box
+menu's marked items), whether its content is taller than its box
 (`scrolls`: the ☰ menu's, which never is), its computed `background-color` (`ground`: the ☰ button's
 grey while its menu is open) and its computed `color-scheme` (`scheme`:
 the schemes the engine draws its own parts of it in, a scroll bar's

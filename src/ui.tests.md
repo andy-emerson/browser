@@ -11455,7 +11455,7 @@ Mac app's, and Ctrl+Q, Firefox's and GNOME's apps'. Open File… (D290)
 is ⌘O and Ctrl+O. The Develop menu's (D289): Show Web Inspector ⌥⌘I and
 Ctrl+Shift+I, Show JavaScript Console ⌥⌘C and Ctrl+Shift+J, Show Page
 Source ⌥⌘U and Ctrl+U, Empty Caches ⌥⌘E (none on Linux), Open Terminal
-⌥⌘T and Ctrl+Shift+` (read as `~` with Shift); New Document, Disable
+⌥⌘T and Ctrl+Shift+`` ` `` (the key left of 1, by its place); New Document, Disable
 Caches and the User Agent's items have none. This fails if any
 key is other than these.
 
@@ -11497,7 +11497,7 @@ fn each_command_has_its_key_on_each_system() {
         (ShowWebInspector, k(c('i'), "ctrl+shift")),
         (ShowJavaScriptConsole, k(c('j'), "ctrl+shift")),
         (ShowPageSource, k(c('u'), "ctrl")),
-        (OpenTerminal, k(c('~'), "ctrl+shift")),
+        (OpenTerminal, k(c('`'), "ctrl+shift")),
     ];
     let mac = [
         (NewRow, k(c('t'), "cmd")),
@@ -12112,7 +12112,7 @@ fn a_key_is_written_as_each_system_writes_it() {
         (ShowWebInspector, "Ctrl+Shift+I"),
         (ShowJavaScriptConsole, "Ctrl+Shift+J"),
         (ShowPageSource, "Ctrl+U"),
-        (OpenTerminal, "Ctrl+Shift+~"),
+        (OpenTerminal, "Ctrl+Shift+`"),
     ] {
         assert_eq!(label(System::Linux, command).as_deref(), Some(want), "Linux {command:?}");
     }
@@ -12458,7 +12458,7 @@ fn a_menu_item_runs_only_where_the_menu_shows_it_enabled() {
 }
 ```
 
-### The Develop menu (D289, D220; T11)
+### The Develop menu (D289, D220)
 
 The Develop menu's items are for no kind of viewer while Show Develop
 menu is off: on both systems none is for the kind or enabled, so the ☰
@@ -12609,10 +12609,12 @@ goes (`routed`; D166): on Linux to a web page first (none is reserved:
 Ctrl+Shift+I, Ctrl+Shift+J, Ctrl+U, Ctrl+O and Ctrl+Shift+` are a
 page's first, as in Chrome), to a terminal and never the browser, and
 at once from one of the browser's own views; on the Mac the menu's at
-once, a terminal's included. Ctrl+Shift+` is read as `~` with Shift
-(`linux.md`, `chord_of`), so `` ` `` with Ctrl+Shift is no command, and
-nor is `~` without Shift. This fails if a new key is reserved or
-routed otherwise than its kind.
+once, a terminal's included. Open Terminal on Linux is the key left of
+1 with Ctrl+Shift, by its place (`linux.md`, `chord_of` reads it as
+`` ` `` whatever the layout types), written "Ctrl+Shift+`"; what a US
+layout types there with Shift, `~`, is no command, nor is the key
+without Shift. This fails if a new key is reserved or routed otherwise
+than its kind, or Open Terminal is matched by a layout's character.
 
 ```rust
 #[test]
@@ -12629,9 +12631,10 @@ fn the_new_keys_route_as_every_commands_do() {
             }
         }
     }
-    assert_eq!(super::command(System::Linux, k(Key::Char('~'), "ctrl+shift")), Some(OpenTerminal));
-    assert_eq!(super::command(System::Linux, k(Key::Char('`'), "ctrl+shift")), None, "GTK gives Shift+` as ~");
-    assert_eq!(super::command(System::Linux, k(Key::Char('~'), "ctrl")), None);
+    assert_eq!(super::command(System::Linux, k(Key::Char('`'), "ctrl+shift")), Some(OpenTerminal), "the key left of 1, by its place");
+    assert_eq!(key_label(System::Linux, k(Key::Char('`'), "ctrl+shift")), "Ctrl+Shift+`");
+    assert_eq!(super::command(System::Linux, k(Key::Char('~'), "ctrl+shift")), None, "what a layout types there is no command");
+    assert_eq!(super::command(System::Linux, k(Key::Char('`'), "ctrl")), None, "Shift is part of it");
     assert_eq!(super::command(System::Mac, k(Key::Char('i'), "cmd")), None, "⌘I alone is no command");
     assert_eq!(super::command(System::Mac, k(Key::Char('e'), "cmd")), Some(UseSelectionForFind), "⌘E stays; ⌥⌘E is Empty Caches");
 }
@@ -14897,9 +14900,9 @@ fn the_pages_trust_lists_are_the_members() {
 The page's tabs (the Human, 2026-12-05) are a tablist of two, General
 then Trust, each a tab naming its panel (`aria-controls`) and named by
 it (`aria-labelledby`), General shown first and the only one in the Tab
-order; General's panel holds the General, Terminal and Develop groups,
-Develop last (D289) and Terminal hidden until the page is told the
-Develop menu is on, Trust's
+order; General's panel holds the General, Develop and Terminal groups,
+Terminal last, below Develop's toggle (D289), and hidden until the page
+is told the Develop menu is on, Trust's
 the Trust and Block lists groups, and every control is in one of the
 two. This fails if a group is in the wrong tab, a control is outside
 both panels, Terminal shows before the state says so, or the tabs and
@@ -14932,7 +14935,7 @@ fn the_settings_pages_tabs_hold_their_groups() {
     for id in ["general-head", "home", "choose-downloads", "zoom", "appearance", "terminal-head", "shell", "terminal-font", "terminal-font-size", "option-as-meta", "develop-head", "develop"] {
         assert!((general..trust).contains(&at(id)), "{id} is in General's panel");
     }
-    assert!(at("appearance") < at("terminal-head") && at("option-as-meta") < at("develop-head"), "General, Terminal, then Develop last");
+    assert!(at("appearance") < at("develop-head") && at("develop") < at("terminal-head"), "General, Develop, then Terminal below its toggle");
     assert!(
         body.contains(r#"<div class="group" id="terminal-group" role="group" aria-labelledby="terminal-head" hidden>"#),
         "Terminal's group hidden until the state says the Develop menu is on"

@@ -2425,7 +2425,13 @@ The character is chosen so the keys work on every layout (review rounds
   Cyrillic layout. Chromium's X11 key conversion falls back to the US
   layout in a like way when a keysym gives no ASCII character; that is
   from memory of its code, not checked here;
-- a non-ASCII character with no US place known here keeps itself.
+- a non-ASCII character with no US place known here keeps itself;
+- the key left of 1 (`BACKTICK_KEYCODE`, the US `` ` ``) is `` ` `` by
+  its place whatever it types, Shift or not, since Open Terminal's
+  Ctrl+Shift+`` ` `` (`ui.md`, "Keys") is a key by its place, as D166
+  maps commands by physical key: with Shift it types `~` on a US
+  layout, `¬` on a UK one, `°` on a German one and `|` on an Italian
+  one, and no command is any of those.
 
 ```rust
 fn chord_of(keyval: gdk::keys::Key, keycode: u16, state: gdk::ModifierType) -> Option<Chord> {
@@ -2444,6 +2450,8 @@ fn chord_of(keyval: gdk::keys::Key, keycode: u16, state: gdk::ModifierType) -> O
         Key::PageUp
     } else if keyval == k::Page_Down || keyval == k::KP_Page_Down {
         Key::PageDown
+    } else if keycode == BACKTICK_KEYCODE {
+        Key::Char('`')
     } else {
         let typed = keyval.to_lower().to_unicode().filter(|c| !c.is_control() && !c.is_whitespace())?;
         Key::Char(if typed.is_ascii() { typed } else { us_key(keycode).unwrap_or(typed) })
@@ -2457,6 +2465,8 @@ its X keycode (the Linux evdev code plus 8), for the letters, the digits
 and the punctuation keys of the main block.
 
 ```rust
+const BACKTICK_KEYCODE: u16 = 49;
+
 fn us_key(keycode: u16) -> Option<char> {
     const ROWS: [(u16, &str); 4] = [(10, "1234567890-="), (24, "qwertyuiop[]"), (38, "asdfghjkl;'`"), (52, "zxcvbnm,./")];
     if keycode == 51 {
