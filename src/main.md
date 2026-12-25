@@ -1485,6 +1485,7 @@ impl Browser {
             Event::UserEvent(AppEvent::Born) => self.adopt(),
             Event::UserEvent(AppEvent::Command(command)) => self.command(command),
             Event::UserEvent(AppEvent::FolderChosen(choice)) => self.folder_chosen(choice),
+            Event::UserEvent(AppEvent::FileChosen { url, at }) => self.file_chosen(&url, at),
             Event::UserEvent(AppEvent::SaveChosen { n, path }) => self.save_chosen(n, path),
             Event::UserEvent(AppEvent::Lists(event)) => self.handle_lists(event),
             #[cfg(feature = "test-hooks")]
@@ -3116,6 +3117,7 @@ fn acts_elsewhere(event: &Event<'_, AppEvent>) -> bool {
             | AppEvent::FindPressed
             | AppEvent::DividerPressed
             | AppEvent::BarDropped { .. }
+            | AppEvent::FileChosen { .. }
             | AppEvent::View { event: ViewEvent::Clicked, .. }
             | AppEvent::Suggest(ui::SuggestMessage::Pick { .. }),
         ) => true,
@@ -3492,9 +3494,10 @@ in its place); opening a lane opens it in the launcher's place
 dropped and `apply` building the pages); from the empty view's launcher
 it opens as a new lane (`open_lane`, under "The tabs' messages"); and
 removing either takes it off the list (`favorites_changed`, under "The
-favorites"). Its drop card (W4) asks for the file picker (`pick_file`,
-under "The drop card"), and its New Markdown card (W5) for a new
-document in its place (`new_document`, under "A new document").
+favorites"). Its Open File… and Table cards do what File › Open File…
+does (`open_file`, under "Open File…"), and its New Markdown card what
+File › New Document does, in its place (`new_document`, under "A new
+document").
 
 ```rust
 impl Browser {
@@ -3531,11 +3534,11 @@ impl Browser {
             }
             LauncherMessage::OpenFile {} => {
                 testlog::event!("launcher-message", { "entry": id, "message": "OpenFile" });
-                self.pick_file(id, "Open File", &[]);
+                self.open_file();
             }
             LauncherMessage::OpenTable {} => {
                 testlog::event!("launcher-message", { "entry": id, "message": "OpenTable" });
-                self.pick_file(id, "Open Table", grid::TABLE_CARD);
+                self.open_file();
             }
             LauncherMessage::Terminal {} => {
                 testlog::event!("launcher-message", { "entry": id, "message": "Terminal" });
@@ -3547,7 +3550,7 @@ impl Browser {
             }
             LauncherMessage::NewMarkdown {} => {
                 testlog::event!("launcher-message", { "entry": id, "message": "NewMarkdown" });
-                self.new_document(id);
+                self.new_document(Some(id));
             }
         }
     }
@@ -3556,17 +3559,20 @@ impl Browser {
 
 ### A new document
 
-The launcher's New Markdown card (W5 task 5) opens the editor on a new,
-empty document, in Edit, in the launcher's place: as Terminal does, the
-launcher's page becomes it, keeping its id and its row, and on the empty
-view's launcher a new launcher row is made for it first. Its page is a
+File › New Document (D290) opens the editor on a new, empty document,
+in Edit. Over a launcher (`from`, the active viewer when it is one, or
+the empty view's) it is made in the launcher's place: the launcher's
+page becomes it, keeping its id and its row, and on the empty view's
+launcher a new launcher row is made for it first. Over any other page it
+is made in a new lane, first and selected, as New's lane is (a new
+launcher row, made the document at once), and the page stays. Its page is a
 web page whose address is the next new document's
 (`markdown::new_document`, the first number neither made this run nor
 held by a page of the rows, as a navigator file written by hand could
 hold one: so no two are alike, and no such page becomes a document),
 titled "Untitled", and its mode is Edit (`modes`).
 
-**Only New Markdown makes one.** A page opens as a new document only if
+**Only New Document makes one.** A page opens as a new document only if
 its address is one this action made this run (`new_documents`, asked by
 `open`). Nothing else can put one in a page: the request policy refuses
 a `mako-new:` address to every navigation, typed, dropped or a page's
@@ -3594,10 +3600,13 @@ lasts the run, and closing its page drops its text (`prune_docs`).
 
 ```rust
 impl Browser {
-    fn new_document(&mut self, id: &str) {
+    fn new_document(&mut self, from: Option<&str>) {
         let held = |url: &String| self.new_documents.contains(url) || self.ui.rows.rows().iter().flat_map(|r| &r.pages).any(|p| p.url == *url);
         let url = (self.new_documents.len() as u64 + 1..).map(viewer::markdown::new_document).find(|u| !held(u)).expect("a number not taken");
-        let page = if id == EMPTY { self.ui.rows.new_launcher() } else { id.to_string() };
+        let page = match from {
+            Some(id) if id != EMPTY => id.to_string(),
+            _ => self.ui.rows.new_launcher(),
+        };
         if !self.ui.rows.dropped(&page, std::slice::from_ref(&url)) {
             return;
         }
@@ -3606,7 +3615,9 @@ impl Browser {
         self.judged.remove(&page);
         self.ui.rows.set_title(&page, "Untitled");
         self.modes.insert(page, (url, ui::Mode::Edit));
-        self.stop(id);
+        if let Some(id) = from {
+            self.stop(id);
+        }
         self.apply();
     }
 }
@@ -3706,40 +3717,14 @@ impl Browser {
 
 The launcher's drop card (W4) reads "Drop a file here to open it". A file
 dropped anywhere on the launcher is taken as any drop there is (above);
-the card shows that a drop would be taken, and a click on it opens the
-system's file picker. The launcher's page never sees the drag (D118), so
-it is told: a drag the launcher would take coming over it, and leaving
-it or dropped (`ViewEvent::DragOver`, from `wrapper::Takes::over`), sets
-the card's outline (`window.mako.dragging`), logged as `launcher-drag`
-with the page and whether the drag is over it. Such a drag is any the
-launcher takes, a link's or text's too: GTK says what a drag offers as it
-moves, not whether it is a file.
-
-A click on the card opens the picker over the browser's window
-(`wrapper::Container::choose_file`). The file picked is that launcher's
-as a file dropped on it from outside is: its `file:` address is sent as
-`ViewEvent::Dropped` with the launcher's view key, not from a page, so
-it opens in the launcher's place, checked as typed (`dropped`, D143), and
-as a local file page reads its own folder and below (D88). Keyed to the
-view, an answer that comes after that launcher was replaced (the user
-typed an address while the picker was up) is dropped by `is_current`,
-as a late drop would be. A cancel does nothing. Files come in by upload
-(D226): the file opens where a dropped file does, a Markdown file in the
-Markdown viewer ("A Markdown page"), and a CSV, TSV, Parquet or Arrow
-file in the grid ("A table"). The Table card (W6), beside it, opens the same picker titled Open Table,
-showing only the files that open in the grid (CSV, TSV, Parquet and
-Arrow IPC, and `.json`: `grid::TABLE_CARD`); the file picked comes the
-same way, as a drop, and opens in the grid ("A table"), a JSON file by
-the reader's guess: in the grid if it is a list of records or an object
-holding one, as text otherwise (the Human, 2026-12-19). The card's
-words name CSV, TSV, Parquet and Arrow only, as JSON opens in the grid
-only when it holds a list. In a test-hooks build, `MAKO_TEST_FILE_CHOICE` names,
-as a JSON list, the files the picker answers in turn (an empty one for a
-cancel), as if picked, sent through the event loop as the real picker's
-answer is, and logged as `file-chooser` with the state `hook` and the
-extensions the picker would show (`only`, empty for any); once they
-run out, the real picker shows, as the folder chooser's hook does
-("The settings").
+the card shows that a drop would be taken. The launcher's page never
+sees the drag (D118), so it is told: a drag the launcher would take
+coming over it, and leaving it or dropped (`ViewEvent::DragOver`, from
+`wrapper::Takes::over`), sets the card's outline
+(`window.mako.dragging`), logged as `launcher-drag` with the page and
+whether the drag is over it. Such a drag is any the launcher takes, a
+link's or text's too: GTK says what a drag offers as it moves, not
+whether it is a file.
 
 ```rust
 impl Browser {
@@ -3748,22 +3733,56 @@ impl Browser {
         testlog::event!("launcher-drag", { "entry": id, "over": on });
         let _ = l.view.evaluate_script(&format!("window.mako && window.mako.dragging({on});"));
     }
+}
+```
 
-    fn pick_file(&self, id: &str, title: &str, only: &[&str]) {
-        let Some(Running::Launcher(l)) = self.running.get(id) else { return };
-        let to = wrapper::ViewSender::new(id, l.gen, self.proxy.clone());
+### Open File…
+
+File › Open File… (D290; ⌘O, Ctrl+O) opens the system's file picker over
+the browser's window (`wrapper::Container::choose_file`), any file. The
+file picked opens as its `file:` address dropped on the bar does
+(`AppEvent::FileChosen`, `file_chosen`: `navigate_user`, as dropped):
+in the active viewer's place, as a typed address does (D42; over the
+empty view, a new lane), with the same checks, as a local file page
+reading its own folder and below (D88), and asking first if that page
+has unsaved edits (D247). So it opens where a dropped file does: a
+Markdown file in the Markdown viewer ("A Markdown page"), a CSV, TSV,
+Parquet or Arrow file in the grid and a JSON file by the reader's guess
+("A table"), anything else as WebKit shows it. The answer is for the
+active viewer Open File… was chosen over (`at`, none for the empty
+view): if another is active when it comes (on the Mac the menu bar
+still acts while the panel's sheet is up), it is dropped, logged as
+`file-chosen` with `dropped`. A cancel does nothing. In a
+test-hooks build, `MAKO_TEST_FILE_CHOICE` names, as a JSON list, the
+files the picker answers in turn (an empty one for a cancel), as if
+picked, sent through the event loop as the real picker's answer is, and
+logged as `file-chooser` with the state `hook`; once they run out, the
+real picker shows, as the folder chooser's hook does ("The settings").
+
+```rust
+impl Browser {
+    fn open_file(&self) {
+        let (proxy, at) = (self.proxy.clone(), self.focused());
         let send = move |file: Option<PathBuf>| {
             if let Some(url) = file.and_then(|f| url::Url::from_file_path(f).ok()) {
-                to.send(ViewEvent::Dropped { items: vec![url.to_string()], from_view: false });
+                let _ = proxy.send_event(AppEvent::FileChosen { url: url.to_string(), at: at.clone() });
             }
         };
         #[cfg(feature = "test-hooks")]
         if let Some(answer) = test_file_choice() {
-            testlog::event!("file-chooser", { "state": "hook", "path": answer.as_ref().map(|p| p.display().to_string()), "only": only });
+            testlog::event!("file-chooser", { "state": "hook", "path": answer.as_ref().map(|p| p.display().to_string()) });
             send(answer);
             return;
         }
-        self.container.choose_file(title, only, send);
+        self.container.choose_file("Open File", send);
+    }
+
+    fn file_chosen(&mut self, url: &str, at: Option<String>) {
+        let dropped = self.focused() != at;
+        testlog::event!("file-chosen", { "url": url, "entry": at, "dropped": dropped });
+        if !dropped {
+            self.navigate_user(url, false, false, None);
+        }
     }
 }
 ```
@@ -4479,14 +4498,18 @@ Close row never comes from Settings, so it still closes a lane.
   font and size), and saves. It is a Develop command: with Show Develop
   menu off it does nothing, and the terminals open or saved stay as
   they are.
-- **New Document** and **Open File…** (D290), and the rest of the
-  Develop menu (D289): **Show Web Inspector**, **Show JavaScript
-  Console**, **Show Page Source**, **Empty Caches**, **Disable Caches**
-  and the **User Agent**'s seven, aren't built yet: each reaches a stub
-  that logs a `stub` event naming the command and does nothing
-  (`inspector_stub`, the three inspector items; `caches_stub`, Empty and
-  Disable Caches; `user_agent_stub`; `new_document_stub` and
-  `open_file_stub`). A Develop
+- **New Document** (D290) makes a new, empty Markdown document in Edit,
+  in the launcher's place when a launcher is the active viewer (the
+  empty view's too), else in a new lane, first and selected
+  (`new_document`, under "A new document"). **Open File…** (D290) opens
+  the system's file picker, whose file opens in the active viewer's
+  place as a typed address does (`open_file`, under "Open File…").
+- The rest of the Develop menu (D289): **Show Web Inspector**, **Show
+  JavaScript Console**, **Show Page Source**, **Empty Caches**,
+  **Disable Caches** and the **User Agent**'s seven, aren't built yet:
+  each reaches a stub that logs a `stub` event naming the command and
+  does nothing (`inspector_stub`, the three inspector items;
+  `caches_stub`, Empty and Disable Caches; `user_agent_stub`). A Develop
   command acts only while its item is in the menus and applies
   (`ui::Ui::menu_applies`): never while Show Develop menu is off, and the
   inspector items only on a web page, so their keys do nothing
@@ -4603,8 +4626,14 @@ impl Browser {
             C::ShowWebInspector | C::ShowJavaScriptConsole | C::ShowPageSource => self.inspector_stub(command),
             C::EmptyCaches | C::DisableCaches => self.caches_stub(command),
             C::UserAgent(agent) => self.user_agent_stub(agent),
-            C::NewDocument => self.new_document_stub(),
-            C::OpenFile => self.open_file_stub(),
+            C::NewDocument => {
+                let launcher = match self.focused() {
+                    Some(id) => self.ui.rows.page(&id).filter(|p| p.is_launcher()).map(|_| id),
+                    None => Some(EMPTY.to_string()),
+                };
+                self.new_document(launcher.as_deref());
+            }
+            C::OpenFile => self.open_file(),
         }
     }
 
@@ -4624,14 +4653,6 @@ impl Browser {
     fn user_agent_stub(&self, agent: ui::UserAgent) {
         testlog::event!("stub", { "command": ui::Command::UserAgent(agent).name() });
         self.show_menus();
-    }
-
-    fn new_document_stub(&self) {
-        testlog::event!("stub", { "command": ui::Command::NewDocument.name() });
-    }
-
-    fn open_file_stub(&self) {
-        testlog::event!("stub", { "command": ui::Command::OpenFile.name() });
     }
 
     fn show_tab(&mut self, tab: ui::Tab) {
@@ -6164,11 +6185,11 @@ long as the page lives (`Maker::store_for`); so an image from the web is
 judged as a web page's would be. Then the page is loaded, on the view's
 own scheme (`Reach::page`).
 
-The five ways a `.md` file comes all end here: a drop on the launcher,
-or a file picked from its drop card (`dropped`, which puts the address
-in the launcher's page and lets `apply` open it), an address typed
-(`navigate_user`, which gives the page a new view rather than loading
-the file in a web page's), a link followed, from a local web page
+The five ways a `.md` file comes all end here: a drop on the launcher
+(`dropped`, which puts the address in the launcher's page and lets
+`apply` open it), an address typed, dropped on the bar or picked by Open
+File… (`navigate_user`, which gives the page a new view rather than
+loading the file in a web page's), a link followed, from a local web page
 (`wrapper::build_content_view`'s `judge`) or from another Markdown page
 (`wrapper::build_markdown_view`), both sent as `ViewEvent::OpenMarkdown`
 (`open_markdown_here`, below), and a link from either opened behind,
@@ -7573,11 +7594,10 @@ file that opens as text. A table the user asked for is opened as asked
 (`Json::Table`), and a key chosen as that key (`Json::Key`).
 
 Every way a table file comes ends here, in `open`, as a Markdown file's
-does: typed, or dropped on the address field (`navigate_user`, which
-gives the page a new view rather than loading the file in a web page's);
-dropped on the launcher, or picked from its drop card or its Table card
-(`dropped`, which puts the address in the launcher's page and lets
-`apply` open it); and a link followed from a local web page, judged by
+does: typed, dropped on the address field or picked by Open File…
+(`navigate_user`, which gives the page a new view rather than loading
+the file in a web page's); dropped on the launcher (`dropped`, which
+puts the address in the launcher's page and lets `apply` open it); and a link followed from a local web page, judged by
 the rule for its links as one to a `.md` is (`wrapper::build_content_view`'s
 `judge`), or from a Markdown page, wherever the table is
 (`markdown::Reach::link`; D232 as extended, the Human, 2026-12-04), each
@@ -7992,9 +8012,10 @@ There is no address field in it, since the bar's takes the address (see
 Its page (`assets/launcher/launcher.html`) is laid out as JupyterLab's
 launcher is: under a heading for each kind of thing, a grid of cards, one
 click each. **Start** holds the things it makes: Terminal, naming the
-shell and the folder it starts in ("zsh in ~"); New Markdown, which opens
-the editor on a new, empty document ("A new document", W5); and the drop
-card, which opens a file dropped or picked ("The drop card", W4); a kind added later is a card
+shell and the folder it starts in ("zsh in ~"); New Markdown, which does
+what New Document does ("A new document"); and the drop card, which
+shows a drop would be taken and, clicked, does what Open File… does
+("The drop card", "Open File…"); a kind added later is a card
 there, and none is shown before it is built. **Favorites** holds every favorite (M6 T16), a page or a lane, each a card
 with a small control to remove it. A page opens in the launcher's place;
 a lane card opens a new lane. A favorite is shown by its title over its

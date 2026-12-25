@@ -77,7 +77,7 @@ allowed, and are judged as a page's navigation would be, by the hook.
 The checks, in order: a target that doesn't parse is refused; a typed
 `javascript:` URL is refused; a new document's address (`mako-new:`,
 `markdown.md`, "A new document") is refused, typed or not: only the
-browser's own New Markdown makes one, never through a navigation; a URL with a username or password is refused,
+browser's own New Document makes one, never through a navigation; a URL with a username or password is refused,
 whatever its scheme; plain `http:` is refused unless its host is on the
 local machine or the local network. Everything else is allowed, and left to
 WebKit.

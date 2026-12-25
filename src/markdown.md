@@ -1214,7 +1214,7 @@ pub fn is_md(path: &Path) -> bool {
 
 ### A new document
 
-A new document (W5 task 5: the launcher's New Markdown card) is a
+A new document (File › New Document, D290) is a
 Markdown page with no file: titled "Untitled", as TextEdit, GNOME Text
 Editor and Typora title one, and offered as `Untitled.md` by Save As…. It is a
 web page in the navigator too, and needs an address, which is its
@@ -1223,7 +1223,7 @@ halves of a new document's split share one in the same way, by the
 address they share. `new_document` is the address of the `n`th, on a
 scheme of our own, `mako-new` (`is_new_document`). Anyone can write such
 an address, so its scheme alone is no proof it is ours: main opens a page
-as a new document only at an address its New Markdown made this run, and
+as a new document only at an address its New Document made this run, and
 the request policy refuses `mako-new:` to every navigation, typed,
 dropped or a page's own (`viewer::check`; `main.md`, "A new document").
 The address lives only in memory: the navigator's file never holds one

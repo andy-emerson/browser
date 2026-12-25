@@ -2083,7 +2083,7 @@ onto the address field (M5 T12), may
 not be a `file:`, `data:` or `blob:` address (D147): a page mustn't steer
 the user into opening their own files, or content it made, with a typed
 address's standing. Nor may it be a new document's (`mako-new:`, W5),
-which only the browser's New Markdown makes: so a page's link to one
+which only the browser's New Document makes: so a page's link to one
 opened behind (`main.md`, `open_behind`), or dragged (`main.md`,
 `refused_from_page`, which asks of the text as the page gave it, before
 `mako-new:1` could become `http://mako-new:1/`), opens nothing. `page_may_hand` says whether a page may hand the launcher or the bar an
@@ -3239,12 +3239,12 @@ is named by its address (`open-favorite`, `remove-favorite`, `url`). A
 lane is named by its pages' addresses in order (`open-lane`,
 `remove-lane`, `urls`). The two shapes stay apart from the pane's,
 which names every favorite by `urls`. Main acts on either only if that
-favorite is in the list. Its drop card (W4) may ask for the system's file
-picker (`open-file`), and its Table card (W6) for the picker showing
-table files only (`open-table`); like `terminal` neither names anything,
-and the file comes from the picker, never from the page. Its New
-Markdown card (W5) asks for a new document (`new-markdown`), which names
-nothing either: main makes the document and its address.
+favorite is in the list. Its drop card and its Table card may ask for
+Open File… (`open-file`, `open-table`, the same); like `terminal`
+neither names anything, and the file comes from the system's picker,
+never from the page. Its New Markdown card asks for New Document
+(`new-markdown`), which names nothing either: main makes the document
+and its address.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -4529,7 +4529,7 @@ impl crate::viewer::Reason {
             Reason::Unparseable => "Not a valid address",
             Reason::Credentials => "Refused: address contains a username or password",
             Reason::Script => "Refused: a typed address can't run a script",
-            Reason::NewDocument => "Refused: a new document is opened only from New Markdown",
+            Reason::NewDocument => "Refused: a new document is opened only from New Document",
             Reason::PlainHttp => "Refused: plain HTTP is only allowed on your local network",
         }
     }
@@ -11892,10 +11892,10 @@ Page Source, Empty Caches, Disable Caches (a check-mark item), User
 Agent (a submenu of seven, one checked, `UserAgent`: the same list on
 every system) and Open Terminal. The Develop menu's are
 `Command::develop`: in the menus only while Show Develop menu is on
-(`Settings::develop`, under "The menus"). Open Terminal makes a terminal
-in a new lane; the others aren't built yet: each reaches a stub of
-main's, which logs and does nothing (`main.md`, "The browser's
-commands").
+(`Settings::develop`, under "The menus"). New Document, Open File… and
+Open Terminal are built; the other Develop items aren't yet: each
+reaches a stub of main's, which logs and does nothing (`main.md`, "The
+browser's commands").
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

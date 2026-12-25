@@ -360,7 +360,7 @@ outside dropped on the bar is `BarDropped`: the one item the bar took
 (`bar_drops`, below), a file's address included (M5 Q10), unchecked, and
 whether it came from one of our views (D147; M5 T12).
 
-Besides the views' own, eight events come from outside them: `Divider`, sent on every
+Besides the views' own, these events come from outside them: `Divider`, sent on every
 motion of a drag of a divider, with the divider's place among the row's
 dividers (0 the leftmost) and the pointer's x in the window;
 `DividerPressed`, a press on a divider, which closes the popup and the
@@ -378,6 +378,9 @@ item (the Mac: `macos.md`, "The menu bar");
 `FolderChosen`, the system's folder chooser answered (`ViewWindow::choose_folder`,
 for the settings' Downloads folder, D180): the folder chosen, a place
 with no local path, or a cancel (`ui::FolderChoice`);
+`FileChosen`, the system's file picker answered with a file
+(`Container::choose_file`, for Open File…, D290): its `file:` address,
+and the page that was active when it was asked for;
 `SaveChosen`, the system's save panel answered (`Container::choose_save`,
 for a Markdown page's Save As…, number `n`): the file chosen, or none for
 a cancel;
@@ -414,6 +417,7 @@ pub enum AppEvent {
     Born,
     Command(ui::Command),
     FolderChosen(ui::FolderChoice),
+    FileChosen { url: String, at: Option<String> },
     SaveChosen { n: u64, path: Option<PathBuf> },
     Quit,
     Wake,
@@ -2630,7 +2634,7 @@ as `markdown-refused` (`NewWindow`), and the bar says so, as for a
 refused link of the page.
 
 So is a new page for a new document's address (`mako-new:`, W5), which
-only the browser's New Markdown makes: a row holding it would open the
+only the browser's New Document makes: a row holding it would open the
 user's document there. It is logged as a refused navigation
 (`Refuse(NewDocument)`), and the bar says why.
 

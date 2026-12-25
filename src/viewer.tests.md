@@ -76,7 +76,7 @@ fn plain_http_only_to_the_local_network() {
 }
 ```
 
-A new document's address (W5) is made by the browser's New Markdown
+A new document's address (W5) is made by the browser's New Document
 alone: typed, dropped, or a page's own navigation to it is refused, in
 any case. This fails if a page or the user can name one into a page.
 

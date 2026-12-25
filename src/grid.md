@@ -103,15 +103,9 @@ pub fn opens_by_itself(path: &Path) -> bool {
 
 `OPENS_BY_ITSELF` names those extensions, which the content views'
 anchoring script also knows as viewer files (`grid.tests.md`).
-`TABLE_CARD` is what the launcher's Table card's file picker shows
-(`main.md`, "The drop card"): those, and `.json`, as a list of records
-opens in the grid by itself (its newline-delimited forms open as text,
-so the picker leaves them out).
 
 ```rust
 pub const OPENS_BY_ITSELF: &[&str] = &["csv", "tsv", "parquet", "pq", "arrow", "ipc", "feather"];
-
-pub const TABLE_CARD: &[&str] = &["csv", "tsv", "parquet", "pq", "arrow", "ipc", "feather", "json"];
 ```
 
 ## The page's messages

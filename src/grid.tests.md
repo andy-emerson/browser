@@ -189,11 +189,10 @@ fn csv_parquet_and_arrow_open_by_themselves_and_json_only_when_asked() {
 }
 
 #[test]
-fn the_table_card_s_extensions_are_the_ones_that_open_by_themselves() {
+fn the_extensions_that_open_by_themselves_are_named() {
     for ext in OPENS_BY_ITSELF {
         assert!(opens_by_itself(Path::new(&format!("a.{ext}"))), "{ext}");
     }
-    assert_eq!(TABLE_CARD.split_last(), Some((&"json", OPENS_BY_ITSELF)));
     for ext in ["csv", "tsv", "parquet", "pq", "arrow", "ipc", "feather", "json", "ndjson", "jsonl"] {
         let named = Path::new(&format!("a.{ext}")).to_path_buf();
         assert_eq!(opens_by_itself(&named), OPENS_BY_ITSELF.contains(&ext), "{ext}");

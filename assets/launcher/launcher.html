@@ -196,7 +196,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   // file comes from the picker, never through this page.
   const openFile = document.getElementById("open-file");
   openFile.addEventListener("click", () => send({ type: "open-file" }));
-  // The Table card (W6): the same picker, showing table files only.
+  // The Table card (W6): the same picker, Open File…'s.
   document.getElementById("open-table").addEventListener("click", () => send({ type: "open-table" }));
 
   const el = (tag, className, text) => {
