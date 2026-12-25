@@ -4472,14 +4472,21 @@ Close row never comes from Settings, so it still closes a lane.
 - **Clear Browsing Data…** and **Keyboard Shortcuts**, menu items with
   no key (D180), open their panels over the page (`open_popup`, under
   "The popup").
-- **New Document** and **Open File…** (D290), and the Develop menu's
-  (D289): **Show Web Inspector**, **Show JavaScript Console**, **Show
-  Page Source**, **Empty Caches**, **Disable Caches**, the **User
-  Agent**'s seven and **Open Terminal**, aren't built yet: each reaches
-  a stub that logs a `stub` event naming the command and does nothing
-  (`open_terminal_stub`; `inspector_stub`, the three inspector items;
-  `caches_stub`, Empty and Disable Caches; `user_agent_stub`;
-  `new_document_stub` and `open_file_stub`). A Develop
+- **Open Terminal** (D289) adds a lane holding a terminal, first in the
+  list and selected, as New adds a launcher's
+  (`ui::Navigator::new_terminal`); `apply` builds its view and starts
+  its shell as for any terminal ("A terminal": the Shell setting, the
+  font and size), and saves. It is a Develop command: with Show Develop
+  menu off it does nothing, and the terminals open or saved stay as
+  they are.
+- **New Document** and **Open File…** (D290), and the rest of the
+  Develop menu (D289): **Show Web Inspector**, **Show JavaScript
+  Console**, **Show Page Source**, **Empty Caches**, **Disable Caches**
+  and the **User Agent**'s seven, aren't built yet: each reaches a stub
+  that logs a `stub` event naming the command and does nothing
+  (`inspector_stub`, the three inspector items; `caches_stub`, Empty and
+  Disable Caches; `user_agent_stub`; `new_document_stub` and
+  `open_file_stub`). A Develop
   command acts only while its item is in the menus and applies
   (`ui::Ui::menu_applies`): never while Show Develop menu is off, and the
   inspector items only on a web page, so their keys do nothing
@@ -4589,7 +4596,10 @@ impl Browser {
             C::Quit => {
                 self.close_window();
             }
-            C::OpenTerminal => self.open_terminal_stub(),
+            C::OpenTerminal => {
+                self.ui.rows.new_terminal();
+                self.apply();
+            }
             C::ShowWebInspector | C::ShowJavaScriptConsole | C::ShowPageSource => self.inspector_stub(command),
             C::EmptyCaches | C::DisableCaches => self.caches_stub(command),
             C::UserAgent(agent) => self.user_agent_stub(agent),
@@ -4599,10 +4609,6 @@ impl Browser {
     }
 
     // The commands not yet built: each logs and does nothing.
-    fn open_terminal_stub(&self) {
-        testlog::event!("stub", { "command": ui::Command::OpenTerminal.name() });
-    }
-
     fn inspector_stub(&self, command: ui::Command) {
         testlog::event!("stub", { "command": command.name() });
     }

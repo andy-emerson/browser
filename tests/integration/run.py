@@ -51,9 +51,8 @@ only view running is the launcher's, under the empty id (EMPTY_LAUNCHER:
 the arrangement's `running` is [""]), with nothing loaded; a relaunch on
 a file the browser wrote shows the rows as they were, none selected (the
 Human's rulings of 2026-11-24: relaunch-rows, relaunch-restores), and an
-earlier version-5 file's selection, focus and splits are ignored. So a scenario that needs a terminal makes one first, with the
-bar's `new` (M5 T13) and then the launcher's Terminal button (D118; make_terminal,
-new_terminal), and one that types an address with nothing selected gets a
+earlier version-5 file's selection, focus and splits are ignored. So a scenario that needs a terminal makes one first, with
+Open Terminal (D289; make_terminal, new_terminal), and one that types an address with nothing selected gets a
 new page row (MAKO_START_URL does the same).
 
 Ids: the navigator gives a new page its id before its row, so in a run that
@@ -4796,7 +4795,7 @@ def pane_pages(detail):
 
 def scenario_chrome_lock():
     """D7: our own views (the bar, the pane, the right pane, the
-    launcher New opens (D118), and a terminal made by its Terminal button)
+    empty view's launcher (D118), and a terminal made by Open Terminal)
     each refuse to leave their bundled page. The launcher's page is the
     build's to name: its refusal is the one from a page other than the
     other four's."""
@@ -4805,7 +4804,7 @@ def scenario_chrome_lock():
 
     def three_refusals(st):
         # The exit once each of the three views has refused the navigation.
-        made["terminal"] = make_terminal(st)  # D118: New, then the launcher's Terminal button
+        made["terminal"] = make_terminal(st)  # Open Terminal (D289)
         for page in ["/index.html", "/pane.html", "/notices.html", "/terminal.html"]:
             logged(lambda e: e["event"] == "trusted-navigation-refused" and "chrome-hijack" in e["detail"]["url"]
                    and e["detail"].get("page") == page, f"the {page} view to refuse the navigation")
@@ -4817,7 +4816,7 @@ def scenario_chrome_lock():
     OTHER_VIEWS = ("/index.html", "/pane.html", "/notices.html", "/terminal.html")
     log = steps_run(None, three_refusals, extra={"MAKO_TEST_CHROME_NAV": "https://public.test:8443/chrome-hijack"})
     ev = events(log)
-    check("control: New, then the launcher's Terminal button, made a terminal (D118)",
+    check("control: Open Terminal made a terminal (D289)",
           bool(made.get("terminal")) and any(a["shown"] == ["e1"] for a in arranges(ev)), arranges(ev)[-1:])
     check("the hijack target was never requested", "/chrome-hijack" not in paths(), paths())
     refused = {e["detail"].get("page") for e in ev
@@ -5275,11 +5274,14 @@ def with_setup(steps, drive, takes_steps=True):
     return run
 
 
-# D118 (M4 T5; it replaced D98): New opens a launcher, our own screen in
-# the new row, holding a Terminal button; choosing Terminal makes a terminal
-# in that row. Until then New made the terminal itself, so every scenario
-# that needs a terminal made by New now presses the launcher's button too
-# (make_terminal, new_terminal). The button is found with a new live step:
+# Terminals are made by Open Terminal (D289): a Develop command, so the
+# harness first turns Show Develop menu on (the Settings window's own
+# `develop` message, saved in the data folder's settings.toml, once per
+# launch), then opens the ☰ menu (the bar's toggle-menu) and sends its
+# command, as a click on the item does (make_terminal, new_terminal). The
+# terminal is a new lane first in the list, selected.
+#
+# The launcher's elements are found with a live step:
 #
 #   Step ["ui-rects", label]: asks each of our own views that exists (the
 #   bar, the pane, the shown launcher, and any other view of ours) for its
@@ -5294,7 +5296,7 @@ def with_setup(steps, drive, takes_steps=True):
 #            getBoundingClientRect()). A view that isn't on screen (the
 #            closed pane) reports its elements not visible, or none. Like
 #            pane-rects, a test-hooks script of Rust's, not the views' own.
-#   The launcher's Terminal button is its button#terminal (M5 T6, MN-P6:
+#   The launcher's Terminal card is its button#terminal (M5 T6, MN-P6:
 #   found by the page's own id, no data-mako). Where in the launcher it sits
 #   is the build's.
 #   MAKO_TEST_CHROME_NAV (main.md, "Our views' navigation") is given to the
@@ -5302,14 +5304,10 @@ def with_setup(steps, drive, takes_steps=True):
 #   pane's; a terminal's gets it as it is built), so chrome-lock sees it
 #   refuse to leave its page (D7).
 #
-# Ids (internal, not a claim to the user): the launcher's row takes its
-# page id as a New row did (page e3 in row e4 after one row), and what the
-# launcher makes there (a terminal, or the page typed) keeps that id. The
-# existing scenarios name their terminals by it (new_terminal(st, "e3"),
+# Ids (internal, not a claim to the user): Open Terminal's lane takes its
+# page id first, then its row's, as New's does (page e3 in row e4 after one
+# row). The scenarios name their terminals by it (new_terminal(st, "e3"),
 # close e1, pair e3, shell-end's e1 and e3), so make_terminal waits on it.
-#
-# The button is pressed with a real click, as the user presses it, so the
-# message it sends is the launcher's own, whatever it is called.
 
 WINDOW_AREA = (0, 0, 1200, 800)  # on the screen: the window is at 0, 0
 LAUNCHER_TERMINAL = "button#terminal"  # the launcher's Terminal button, by its id
@@ -5356,38 +5354,43 @@ def terminal_button(st, what, timeout=WAIT):
             return None
 
 
-def press_terminal_button(st, what, found=None):
-    """Waits for the Terminal button (terminal_button) and clicks its middle
-    with the real pointer, then moves the pointer off it, into the content
-    area. Returns the time of the click, or None if it wasn't made; the
-    answer that showed the button goes into `found["items"]`, if given."""
-    wid = window_id()
-    origin = window_origin(wid) if wid else None
-    items = terminal_button(st, what)
-    if found is not None:
-        found["items"] = items
-    if not (origin and items):
-        return None
-    r = ui_shown(items, LAUNCHER_TERMINAL)[0].get("rect")
-    if not (isinstance(r, list) and len(r) == 4):
-        check(f"the Terminal button's place is known ({what})", False, r)
+def develop_on(st):
+    """Turns Show Develop menu on (the Settings window's `develop`
+    message), once per launch, and waits for the menus to be told.
+    Returns whether it is on."""
+    if CURRENT.get("develop") == CURRENT.get("log"):
+        return True
+    t = time.time()
+    if not (settings_step(st, {"type": "develop", "on": True})
+            and logged(lambda e: e["event"] == "menus" and e["detail"].get("develop") is True,
+                       "the menus told Develop is on", after=t)):
+        return False
+    CURRENT["develop"] = CURRENT.get("log")
+    return True
+
+
+def open_terminal(st, what):
+    """Open Terminal from the ☰ menu (D289): Develop on (develop_on), the
+    menu opened by the bar's toggle-menu, then its open-terminal command.
+    Returns the time the command was sent, or None if it wasn't."""
+    if not develop_on(st):
         return None
     t = time.time()
-    xdo("mousemove", str(origin[0] + int(r[0] + r[2] / 2)), str(origin[1] + int(r[1] + r[3] / 2)), "click", "1")
-    xdo("mousemove", "--window", wid, "700", "500")
-    return t
+    if not (handled(st, "bar", {"type": "toggle-menu"}) and popup_opened("menu", t, what)):
+        return None
+    t = st.send("popup", {"type": "command", "command": "open-terminal"})
+    ok = logged(lambda e: e["event"] == "command" and e["detail"]["command"] == "open-terminal",
+                f"Open Terminal run ({what})", after=t)
+    return t if ok else None
 
 
 def make_terminal(st, entry="e1"):
-    """New (the bar's, M5 T13), then the launcher's Terminal button (D118), and
-    waits for the terminal's view to be built in the new row, as `entry`
-    (entry-opened, kind terminal; the id the launcher's row took, see
-    above). Returns that event, or None."""
-    if not handled(st, "bar", {"type": "new"}):
-        return None
-    t = press_terminal_button(st, f"terminal {entry}")
+    """Open Terminal (open_terminal), and waits for the terminal's view to
+    be built in the new lane, as `entry` (entry-opened, kind terminal; the
+    id the new lane's page took, see above). Returns that event, or None."""
+    t = open_terminal(st, f"terminal {entry}")
     return t and logged(is_event("entry-opened", entry=entry, kind="terminal"),
-                        f"the Terminal button to make {entry} a terminal", after=t)
+                        f"Open Terminal to make {entry} a terminal", after=t)
 
 
 def new_terminal(st, entry="e1"):
@@ -5445,8 +5448,7 @@ ZSH = "/usr/bin/zsh -f"
 
 
 def scenario_terminal():
-    """M2: New, then the launcher's Terminal button, makes a terminal
-    (D118, which changed D43's New); input, output, resize, full-screen
+    """M2: Open Terminal (D289) makes a terminal; input, output, resize, full-screen
     programs work; closing the terminal ends its shell (D53), removing it
     (D41)."""
     # This run leaves MAKO_DATA_DIR unset, so the navigator is saved in the
@@ -5467,7 +5469,7 @@ def scenario_terminal():
     ev = events(log)
     arr = arranges(ev)
     check("nothing is shown at launch (D54)", arr and arr[0]["selected"] is None and arr[0]["shown"] == [], arr[:1])
-    check("New, then the Terminal button (D118), shows a terminal in a new row", any(a["selected"] == "e2" and a["shown"] == ["e1"] for a in arr), arr[-1:])
+    check("Open Terminal (D289) shows a terminal in a new row", any(a["selected"] == "e2" and a["shown"] == ["e1"] for a in arr), arr[-1:])
     data = LAST_HOME["path"] / ".local" / "share" / "mako-browser"
     nav = read_nav(data)
     pages = nav_pages(nav)
@@ -5690,15 +5692,15 @@ def end_shell(fifo, pid):
         os.close(fd)
 
 
-# s from a shell's end to the second New, {it ran first: span}: 54ff932's
-# second New was at 6.2 s; a shell that ran ended 3 s after it started (at
+# s from a shell's end to the second Open Terminal, {it ran first: span}: 54ff932's
+# second Open Terminal was at 6.2 s; a shell that ran ended 3 s after it started (at
 # 3 s or later), one that ended at once could end at once.
 RESPAWN_WINDOW = {True: 3.2, False: 6.2}
-AFTER_NEW_WINDOW = 1.8  # s from the second New to the run's end (54ff932: 6.2 s to 8 s)
+AFTER_NEW_WINDOW = 1.8  # s from the second Open Terminal to the run's end (54ff932: 6.2 s to 8 s)
 
 
 def shell_end_run(label, shell, pidfile=None, fifo=None):
-    """One terminal, made by New and the Terminal button (D118), whose shell ends by itself. A
+    """One terminal, made by Open Terminal (D289), whose shell ends by itself. A
     shell-end.sh shell (with `pidfile` and `fifo`) is told to end once its
     terminal has been seen showing it running. The steps after the end
     observe, each once the one before has been handled: the focused
@@ -5706,18 +5708,18 @@ def shell_end_run(label, shell, pidfile=None, fifo=None):
     answer), a refusal that has nothing to do with the shell (typing a
     non-address, which shows the error page in the empty view since M5
     T9: a control that the bar's messages are handled), then the
-    second New (the bar's, M5 T13) and the Terminal button (D118; a control that the browser still handles messages),
+    second Open Terminal (D289; a control that the browser still handles messages),
     sent a set time after the end, and the run ends a set time after it
     (RESPAWN_WINDOW, AFTER_NEW_WINDOW: the spans in which no terminal must
     be made by itself). Returns what was observed; `pre` is the events
-    before the second New."""
+    before the second Open Terminal."""
     data = WORK / f"end-{time.time_ns()}"
     seen = {"pid": None, "proc": [], "alive_before": False, "gone_after": False}
     before = set(WORK.glob("events-*.log"))
 
     def watch(st):
         start = time.time()
-        if not make_terminal(st, "e1"):  # D118: New, then the Terminal button
+        if not make_terminal(st, "e1"):  # Open Terminal (D289)
             return
         if pidfile:
             # The shell-end.sh shell's PID, read and checked as soon as it is
@@ -5750,16 +5752,16 @@ def shell_end_run(label, shell, pidfile=None, fifo=None):
         # New is sent RESPAWN_WINDOW s after it (watch_on).
         watch_on(stopped["t"], RESPAWN_WINDOW[bool(pidfile)])
         t = time.time()
-        if not make_terminal(st, "e3"):  # D118: New, then the Terminal button
+        if not make_terminal(st, "e3"):  # Open Terminal (D289)
             return
         if not pidfile:  # its shell ends at once too
             wait_for(before, is_event("entry-stopped", entry="e3"), "the second terminal to close", after=t)
-        # The run ends AFTER_NEW_WINDOW s after the second New, in which
+        # The run ends AFTER_NEW_WINDOW s after the second Open Terminal, in which
         # the new terminal must not be replaced either.
         watch_on(t, AFTER_NEW_WINDOW)
     log = steps_run(None, watch, data_dir=data, extra={"MAKO_TEST_SHELL": shell})
     ev = events(log)
-    news = [i for i, e in enumerate(ev) if e["event"] == "chrome-message" and e["detail"]["message"] == "New"]  # the bar's (M5 T13)
+    news = [i for i, e in enumerate(ev) if e["event"] == "command" and e["detail"]["command"] == "open-terminal"]
     i_new = news[1] if len(news) > 1 else None
     pre = ev[:i_new] if i_new is not None else ev
     post = ev[i_new:] if i_new is not None else []
@@ -5842,12 +5844,12 @@ def scenario_shell_end():
                   any(ERROR_NOTICE.search(n) and "\n" not in n for n in r["shell_notices"]), r["shell_notices"])
         else:
             check(f"{label}: no notice appears in the bar", r["shell_notices"] == [], r["shell_notices"])
-        # Claim 3: no automatic replacement. Before the second New, only the
-        # first New's terminal was made; the second makes exactly one more
+        # Claim 3: no automatic replacement. Before the second Open Terminal, only the
+        # first Open Terminal's terminal was made; the second makes exactly one more
         # (whose shell ends the same way, and isn't replaced either).
-        check(f"{label}: no terminal is made automatically (only the first New's, until the second New)",
+        check(f"{label}: no terminal is made automatically (only the first Open Terminal's, until the second Open Terminal)",
               r["opened_pre"] == ["e1"], r["opened_pre"])
-        check(f"control ({label}): the pane's second New is handled afterwards, and with the Terminal button (D118) makes one terminal",
+        check(f"control ({label}): the second Open Terminal is handled afterwards, and makes one terminal",
               r["new_handled"] and r["opened_post"][:1] == ["e3"], r["opened_post"])
         check(f"{label}: the new terminal isn't replaced automatically either (2 made in all)",
               r["new_handled"] and len(r["opened_pre"]) + len(r["opened_post"]) == 2,
@@ -5858,7 +5860,7 @@ def scenario_address_after_last_terminal():
     """D53: when the only terminal's shell ends, the empty view shows and the
     address field still takes typed input: an address typed into it loads.
     (That typing an address loads at all is ui's and focus-keys'.)"""
-    # The only terminal (made by New and the Terminal button, D118) has a
+    # The only terminal (made by Open Terminal, D289) has a
     # shell that ends at once; then an address is typed.
     reset_server_log()
     seen = {"wid": None, "typed_at": None}
@@ -5867,7 +5869,7 @@ def scenario_address_after_last_terminal():
     def type_after_end(st):
         # Typed once the shell has ended and the empty view is arranged.
         seen["wid"] = wid = window_id()
-        seen["made"] = bool(make_terminal(st))  # D118: New, then the Terminal button
+        seen["made"] = bool(make_terminal(st))  # Open Terminal (D289)
         ended = logged(lambda e: e["event"] in ("shell-exited", "shell-failed") and e["detail"]["entry"] == "e1",
                        "the terminal's shell to end")
         if not (wid and ended and bar_ready()
@@ -5893,7 +5895,7 @@ def scenario_address_after_last_terminal():
     # browser stopped the page; before the typing, the empty view showed
     # (nothing selected or shown, only its launcher running, D54); the
     # window was found to type into.
-    check("control (last terminal): the terminal (New, then the Terminal button, D118) opened",
+    check("control (last terminal): the terminal (Open Terminal, D289) opened",
           seen.get("made") is True and opened[:1] == ["e1"], (seen.get("made"), opened))
     check("control (last terminal): its shell ended", i_end is not None,
           [e["event"] for e in ev][:20])
@@ -7125,7 +7127,7 @@ def scenario_pane_and_navigator():
                            lambda v: bool(v) and all(o != x for o, x in zip(v[:2], b[:2])), "the open pane on screen")
         screenshot("m2-pane-open")
         t = time.time()
-        if make_terminal(st, "e3"):  # D118: New, then the Terminal button
+        if make_terminal(st, "e3"):  # Open Terminal (D289)
             logged(lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e3"], "the second terminal shown",
                    after=t)
         screenshot("m2-new-terminal")
@@ -7149,7 +7151,7 @@ def scenario_pane_and_navigator():
           content_fills(px.get("after")), px)
     arr = arranges(events(log))
     check("the rows-pane button opens the pane", any(a["pane"] for a in arr), arr)
-    check("New, then the Terminal button (D118), makes and shows a second terminal, in a second row",
+    check("Open Terminal (D289), makes and shows a second terminal, in a second row",
           any(a["selected"] == "e4" and a["shown"] == ["e3"] for a in arr), [a["shown"] for a in arr])
     check("the rows-pane button closes the pane, and the content takes the space",
           arr and arr[-1]["pane"] is False and arr[-1]["area"][0] == 0 and (arranged_at(arr[-1], 0) or [None])[0] == 0,
@@ -7259,7 +7261,7 @@ def scenario_navigator_writes():
         t = st.send("bar", {"type": "navigate", "input": "localhost:8080/download-page"})  # e1 in e2
         if not wait_for(before, loaded("e1"), "e1 to load", after=t):
             return
-        # Two terminals, each by New and then the Terminal button (D118).
+        # Two terminals, each by Open Terminal (D289).
         if not (make_terminal(st, "e3") and make_terminal(st, "e5")):                 # e3 in e4, e5 in e6
             return
         for message in [{"type": "move-page", "page": "e3", "row": "e2", "at": 1}]:  # e2 = e1 | e3 (was a pair on the right)
@@ -9652,8 +9654,8 @@ TERMINAL_KEYS = [
 
 def scenario_terminal_ready_panel():
     """M5's review (B4): a terminal's page saying it is ready gives it the
-    keyboard (O16) only if nothing of ours over it has the keyboard. New,
-    then the launcher's Terminal button; as soon as the terminal's view is
+    keyboard (O16) only if nothing of ours over it has the keyboard. Open
+    Terminal; as soon as the terminal's view is
     built, before its page has loaded, the right pane is opened (the
     bar's toggle-right-pane, the bell), taking the keyboard. Then the
     terminal's page says it is ready: the pane keeps the keyboard, so a
@@ -11700,16 +11702,12 @@ def scenario_active_viewer():
                 wait_for(before, lambda e: e["event"] == "page-load" and not e["detail"]["started"]
                          and e["detail"]["entry"] == made["detail"]["entry"], "the launcher's page to load", after=t)
                 seen["kinds"].append(("page", kind_icons(st, "kind page", lambda e: e["url"] == "http://localhost:8080/bright?n=L", t)))
-        # O16: New, the launcher's Terminal, then real keys with no click.
-        t = time.time()
-        if not handled(st, "bar", {"type": "new"}):
-            return
-        opened = wait_for(before, lambda e: e["event"] == "entry-opened" and e["detail"]["kind"] == "launcher",
-                          "the launcher's view", after=t)
-        term = opened and opened["detail"]["entry"]
+        # O16: Open Terminal, then real keys with no click.
+        tp = open_terminal(st, "active viewer")
+        made = tp and wait_for(before, lambda e: e["event"] == "entry-opened" and e["detail"]["kind"] == "terminal",
+                               "the terminal made", after=tp)
+        term = made and made["detail"]["entry"]
         seen["terminal"] = term
-        tp = term and press_terminal_button(st, "active viewer")
-        made = tp and wait_for(before, is_event("entry-opened", entry=term, kind="terminal"), "the terminal made", after=tp)
         ready = made and wait_for(before, is_event("terminal-ready", entry=term), "the terminal ready", after=tp)
         if not ready:
             return
@@ -12241,11 +12239,11 @@ def scenario_outside_drops():
                             "e1 typed back to /drop-target", after=t):
                 return
             t = time.time()
-            # e5 in e6, shown full width: New, then the Terminal button (D118)
+            # e5 in e6, shown full width: Open Terminal (D289)
             if not (make_terminal(st, "e5") and wait_for(before, lambda e: e["event"] == "terminal-ready",
-                                                         "New's terminal to be ready", after=t)):
+                                                         "the terminal to be ready", after=t)):
                 return
-            # 2. Onto the terminal (New's and the Terminal button's, D118; shown full width).
+            # 2. Onto the terminal (Open Terminal's; shown full width).
             drags("terminal", 300, 600)
             # 3. Onto the open pane.
             t = time.time()
@@ -20915,8 +20913,8 @@ def scenario_menu():
 def scenario_develop_menu():
     """T11 (D289, D220, D290): the Develop menu, on Linux the ☰ menu's
     Develop submenu, there only while Show Develop menu is on; its keys
-    do nothing while it is off. Its commands reach stubs that log and do
-    nothing (each names the task that builds it).
+    do nothing while it is off. Its commands but Open Terminal reach
+    stubs that log and do nothing.
 
     1. A web page that takes no key (Q), the setting off (a first
        launch): the ☰ menu's top level has no Develop row, and the menus'
@@ -20933,8 +20931,8 @@ def scenario_develop_menu():
        header goes back to Develop, the keyboard on the User Agent row. A
        real click on Empty Caches runs its stub and closes the menu.
        Keyboard Shortcuts lists the Develop keys among a page's. The keys
-       now reach their stubs: Ctrl+Shift+I, Ctrl+Shift+J, Ctrl+U and
-       Ctrl+Shift+`.
+       now reach their stubs: Ctrl+Shift+I, Ctrl+Shift+J and Ctrl+U
+       (Ctrl+Shift+` makes a terminal: open-terminal).
     3. On the launcher (New lane), Develop on: Develop shows no inspector
        item (D220: web pages only), and Ctrl+Shift+I does nothing there.
     4. File holds New Document and Open File… on the launcher, each
@@ -20949,6 +20947,7 @@ def scenario_develop_menu():
     seen = {}
     keys = (("inspector", "ctrl+shift+i", "show-web-inspector"), ("console", "ctrl+shift+j", "show-javascript-console"),
             ("source", "ctrl+u", "show-page-source"), ("terminal", "ctrl+shift+grave", "open-terminal"))
+    stubbed = keys[:3]  # Open Terminal's key, Develop on, is open-terminal's
 
     def stub_after(command, t, what):
         return logged(lambda e: e["event"] == "stub" and e["detail"]["command"] == command, what, after=t)
@@ -21021,7 +21020,7 @@ def scenario_develop_menu():
             seen["empty closed"] = popup_closed(t, "by the click on Empty Caches")
         seen["on shortcuts"] = shortcut_keys(st, wid, "Develop on")
         xdo("mousemove", "--window", wid, "600", "450", "click", "1")
-        for name, key, command in keys:
+        for name, key, command in stubbed:
             t = time.time()
             xdo("key", key)
             seen[f"on {name}"] = stub_after(command, t, f"{key}'s stub, Develop on")
@@ -21111,7 +21110,7 @@ def scenario_develop_menu():
     want = SHORTCUT_PAGE_KEYS[:-2] + SHORTCUT_DEVELOP_KEYS + SHORTCUT_PAGE_KEYS[-2:]
     check(f"{label}: Keyboard Shortcuts lists the Develop keys while it is on", seen.get("on shortcuts") == want,
           seen.get("on shortcuts"))
-    for name, key, command in keys:
+    for name, key, command in stubbed:
         got = (seen.get(f"on {name}") or {}).get("detail") or {}
         check(f"{label}: on, {key} reaches its stub", got.get("command") == command, got)
     lk, le = seen.get("launcher state") or (set(), set())
@@ -21129,7 +21128,163 @@ def scenario_develop_menu():
     stubs = [e["detail"]["command"] for e in ev if e["event"] == "stub"]
     check(f"{label}: control: each stub ran once for each time it was asked",
           sorted(stubs) == sorted(["empty-caches", "show-web-inspector", "show-javascript-console", "show-page-source",
-                                   "open-terminal", "new-document", "open-file"]), stubs)
+                                   "new-document", "open-file"]), stubs)
+
+
+DEVELOP_SETTINGS = ('version = 5\nhome = ""\ndownloads = ""\nzoom = 1.0\nappearance = "system"\noption-as-meta = false\n'
+                    'shell = "/usr/bin/dash"\nterminal-font = ""\nterminal-font-size = 20\ndevelop = {develop}\n'
+                    'trust-at-launch = "as-quit"\n\n[trust]\naddress-passwords = "follow-trust"\nblocking = "follow-trust"\n'
+                    'history = "follow-trust"\nsite-data = "follow-trust"\n')
+
+
+def scenario_open_terminal():
+    """Open Terminal (D289): a new selected lane, first in the list, holding
+    a terminal with its own shell, started as every terminal is (the Shell
+    setting, /usr/bin/dash here with no test shell named, and the
+    terminal's font size, 20). A run from a file holding one web page that
+    takes no key (e1 in e2, Q), its settings.toml with Develop on:
+
+    1. A real click on Develop › Open Terminal in the ☰ menu: terminal e3
+       in a new lane e4, first, selected and focused; e2 stays.
+    2. Ctrl+Shift+` from the web page (e2 selected again, Q clicked): e5
+       in e6, the same way.
+    3. Ctrl+Shift+` from the launcher (New: e7 in e8): e9 in e10; the
+       launcher's lane stays, a launcher.
+    4. Show Develop menu turned off (the Settings window's message): the
+       key on the launcher does nothing (command-inert), and no terminal
+       ends.
+    5. A relaunch, Develop off as saved: the three terminals are in the
+       file and restored (e3's lane selected: its terminal is built and
+       its shell starts again).
+
+    Fails on the code before Open Terminal was built: the command was a
+    stub, making nothing."""
+    label = "open-terminal"
+    reset_server_log()
+    data = WORK / f"open-terminal-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", KEYS_Q, "page"), None)])
+    (data / "settings.toml").write_text(DEVELOP_SETTINGS.format(develop="true"))
+    seen = {}
+
+    def made(t, entry, what):
+        opened = logged(is_event("entry-opened", entry=entry, kind="terminal"), f"{what}: {entry} a terminal", after=t)
+        ready = opened and logged(is_event("terminal-ready", entry=entry), f"{what}: {entry} ready", after=t)
+        arr = ready and logged(lambda e: e["event"] == "arrange" and e["detail"].get("focus") == entry,
+                               f"{what}: {entry} focused", after=t)
+        return arr and arr["detail"]
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and handled(st, "pane", {"type": "select", "row": "e2"})
+                and logged(loaded("e1"), "Q to load")):
+            return
+        # 1. The menu, by real clicks.
+        arr, top = open_menu(st, wid, "Open Terminal's menu")
+        place, dev = menu_go(st, wid, top, "submenu-develop", "Develop", "Develop, for Open Terminal") if arr else (None, None)
+        r = ((dev or {}).get("item-open-terminal") or {}).get("rect")
+        if not r:
+            return
+        t = seen["t menu"] = click_at(wid, r)
+        seen["menu"] = made(t, "e3", "the menu")
+        if not seen["menu"]:
+            return
+        # 2. The key from a web page.
+        if not handled(st, "pane", {"type": "select", "row": "e2"}):
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, "600", "450", "click", "1")
+        if not logged(is_event("view-clicked", page="e1"), "the click on Q", after=t):
+            return
+        t = seen["t page"] = time.time()
+        xdo("key", "ctrl+shift+grave")
+        seen["page"] = made(t, "e5", "the key on a page")
+        if not seen["page"]:
+            return
+        # 3. The key from the launcher.
+        seen["t new"] = time.time()
+        if not (handled(st, "bar", {"type": "new"}) and logged(is_event("launcher-ready", entry="e7"), "the launcher ready")):
+            return
+        t = seen["t launcher"] = time.time()
+        xdo("key", "ctrl+shift+grave")
+        seen["launcher"] = made(t, "e9", "the key on the launcher")
+        if not seen["launcher"]:
+            return
+        # 4. Develop off: the key on the launcher does nothing.
+        t = time.time()
+        if not (settings_step(st, {"type": "develop", "on": False})
+                and logged(lambda e: e["event"] == "menus" and e["detail"].get("develop") is False,
+                           "the menus told Develop is off", after=t)):
+            return
+        if not (handled(st, "pane", {"type": "select", "row": "e8"})
+                and logged(lambda e: e["event"] == "arrange" and e["detail"].get("focus") == "e7", "the launcher shown", after=t)):
+            return
+        t = seen["t off"] = time.time()
+        xdo("key", "ctrl+shift+grave")
+        seen["off"] = logged(lambda e: e["event"] == "command-inert" and e["detail"]["command"] == "open-terminal",
+                             "the key doing nothing, Develop off", after=t)
+        watch_on(t, 0.5)  # the subject: no terminal made, none ended
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive, data_dir=data)
+    ev = events(log)
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    started = [e["detail"] for e in ev if e["event"] == "shell-started"]
+    for n, (key, entry, row, what) in enumerate((("menu", "e3", "e4", "a real click on Develop › Open Terminal"),
+                                                 ("page", "e5", "e6", "Ctrl+Shift+` from a web page"),
+                                                 ("launcher", "e9", "e10", "Ctrl+Shift+` from the launcher"))):
+        arr = seen.get(key) or {}
+        check(f"{label}: {what} makes terminal {entry} in a new lane {row}, selected and focused, shown alone",
+              arr.get("selected") == row and arr.get("shown") == [entry] and arr.get("focus") == entry, arr)
+        t, until = seen.get(f"t {key}"), seen.get({"menu": "t page", "page": "t new", "launcher": "t off"}[key])
+        pane = last_pane(ev, t, until) if t is not None else None
+        rows = pane_rows(pane)
+        check(f"{label}: ... the lane {row} is first in the list, and the lanes before stay",
+              bool(rows) and rows[0] == (row, [entry]) and ("e2", ["e1"]) in rows
+              and (key != "launcher" or ("e8", ["e7"]) in rows), rows)
+        got = [d for d in started if d.get("entry") == entry]
+        check(f"{label}: ... its shell is the Shell setting's (/usr/bin/dash), started once",
+              [d.get("argv") for d in got] == [["/usr/bin/dash"]], got)
+        sizes = [e["detail"].get("size") for e in ev if e["event"] == "terminal-font" and e["detail"]["entry"] == entry]
+        check(f"{label}: ... and it is told the terminal's font size (20)", sizes[:1] == [20], sizes)
+    launcher = [p for p in (pane_row_pages(last_pane(ev, seen.get("t launcher")), "e8") if seen.get("t launcher") else []) or []]
+    check(f"{label}: the launcher's lane stays a launcher after Open Terminal from it",
+          launcher == [("e7", "New", "Launcher")], launcher)
+    t_off = seen.get("t off")
+    after = [(e["event"], e["detail"]) for e in ev if t_off is not None and e["t"] >= t_off and e["event"] == "entry-opened"]
+    check(f"{label}: Develop off: the key on the launcher does nothing (command-inert, no view made)",
+          bool(seen.get("off")) and after == [], after)
+    stopped = [e["detail"]["entry"] for e in ev if e["event"] == "entry-stopped" and e["detail"]["entry"] in ("e3", "e5", "e9")
+               and seen.get("end") is not None and e["t"] < seen["end"]]
+    check(f"{label}: ... and no terminal ends with it", stopped == [], stopped)
+    nav = read_nav(data)
+    kinds = {p.get("id"): p.get("kind") for p in nav_pages(nav)}
+    check(f"{label}: navigator.toml keeps the three terminals",
+          all(kinds.get(e) == "terminal" for e in ("e3", "e5", "e9")), kinds)
+    written = (data / "settings.toml").read_text()
+    check(f"{label}: control: settings.toml was saved with Develop off", "\ndevelop = false\n" in written, written)
+
+    # 5. A relaunch, Develop off.
+    again = {}
+
+    def relaunch(st):
+        if not (window_id() and bar_ready()):
+            return
+        t = time.time()
+        if handled(st, "pane", {"type": "select", "row": "e4"}):
+            again["made"] = made(t, "e3", "e3 restored")
+            again["started"] = logged(lambda e: e["event"] == "shell-started" and e["detail"]["entry"] == "e3",
+                                      "e3's shell", after=t)
+        again["menus"] = next((e["detail"] for e in events(CURRENT["log"]) if e["event"] == "menus"), None)
+
+    steps_run(None, relaunch, data_dir=data)
+    check(f"{label}: after a relaunch with Develop off, a terminal's lane restores it: its view built, its shell started",
+          bool(again.get("made")) and ((again.get("started") or {}).get("detail") or {}).get("argv") == ["/usr/bin/dash"],
+          again)
+    check(f"{label}: ... with Develop still off", (again.get("menus") or {}).get("develop") is False, again.get("menus"))
+    nav = read_nav(data)
+    kinds = {p.get("id"): p.get("kind") for p in nav_pages(nav)}
+    check(f"{label}: ... and the three terminals are still in navigator.toml",
+          all(kinds.get(e) == "terminal" for e in ("e3", "e5", "e9")), kinds)
 
 
 def scenario_menu_markdown():
@@ -23832,7 +23987,9 @@ def scenario_new_page():
        bar's, D131), with e2 selected and
        loaded, then an address typed with real keys and no click: the keys
        can only reach the address field if New left it with the keyboard.
-    2. New (the bar's message), then the Terminal button."""
+    2. New (the bar's message), then Open Terminal (D289): the terminal
+       is a new lane of its own, first and selected, and the launcher's
+       lane stays."""
     reset_server_log()
     want_focus = [field_focus_colour()]
 
@@ -23947,11 +24104,17 @@ def scenario_new_page():
     check(f"{label}: once the typed page has replaced the launcher, no Terminal button shows",
           seen.get("loaded") is not None and not ui_shown(seen["loaded"], LAUNCHER_TERMINAL), seen.get("loaded"))
 
-    # 2. New, then the Terminal button.
+    # 2. New, then Open Terminal: the terminal is a lane of its own, and
+    # the launcher stays in its lane.
     reset_server_log()
     data = WORK / f"np-button-{time.time_ns()}"
     write_rows(data, [("e2", ("e1", NP_FIRST, "page"), None)])
     seen = {}
+
+    def third(detail):
+        rows = rows_of(detail)
+        return len(rows) == 3 and rows[0] == ("e6", True, "Terminal", None) and rows[1][:2] == ("e4", False) \
+            and rows[1][2] != "Terminal" and rows[2][:2] == ("e2", False)
 
     def button(st):
         wid = window_id()
@@ -23961,53 +24124,43 @@ def scenario_new_page():
         if not (new and pane_after("after New", lambda d: len(d.get("rows", [])) == 2, new["t"])):
             return
         seen["t_new"] = new["t"]
-        seen["field"] = shows(lambda: XCONN.rgb(wid, [FIELD_BORDER]), lambda v: v == want_focus,
-                              "the address field focused after New")
-        found = {}
-        t = seen["t_press"] = press_terminal_button(st, "np-button", found)
-        seen["launcher"] = found.get("items")
+        seen["launcher"] = terminal_button(st, "np-launcher")
+        t = seen["t_press"] = open_terminal(st, "np-button")
         if not t:
             return
         opened = logged(lambda e: e["event"] == "entry-opened" and e["detail"]["kind"] == "terminal",
-                        "the button to make a terminal", after=t)
+                        "Open Terminal to make a terminal", after=t)
         if not (opened and logged(is_event("terminal-ready", entry=opened["detail"]["entry"]),
                                   "the terminal to be ready", after=opened["t"])):
             return
         st.send("type", "echo np-$((6*7))\r")
         seen["screen"] = screen_until(st, lambda x: "np-42" in x.replace("echo np-$((6*7))", ""), "the echo's output")
-        pane_after("after the button", lambda d: second(d, lambda x: x == "Terminal"), t)
-        seen["after"] = ui_rects(st, "np-terminal")
+        pane_after("after Open Terminal", third, t)
 
     log = steps_run(None, button, data_dir=data, extra={"MAKO_TEST_SHELL": BASH})
     ev = events(log)
     t_new, t_press = seen.get("t_new"), seen.get("t_press")
-    label = "launcher, Terminal button"
+    label = "launcher, then Open Terminal"
     after_new = last_pane(ev, t_new, t_press) if t_new is not None else None
     check(f"{label}: after New, a new row e4 first, selected, holds one thing, not a terminal",
           second(after_new, lambda x: x != "Terminal"), rows_of(after_new))
     check(f"{label}: New alone makes no terminal", t_new is not None and terminals(ev, None, t_press) == [],
           terminals(ev, None, t_press))
-    check(f"{label}: the launcher is not a web page (no content view built by New)",
-          t_new is not None and content_views(ev, t_new) == [], content_views(ev, t_new))
     ok, why = in_row(ev, seen.get("launcher"), t_new, t_press)
-    check(f"{label}: the launcher, one of our own views, shows in the new row with its Terminal button", ok, why)
-    check(f"{label}: after New, the address field has the keyboard: shown focused on screen",
-          seen.get("field") == want_focus, (seen.get("field"), want_focus))
-    check(f"{label}: control: the Terminal button was clicked", t_press is not None, seen)
+    check(f"{label}: the launcher, one of our own views, shows in the new row", ok, why)
+    check(f"{label}: control: Open Terminal was sent", t_press is not None, seen)
     made = [t_press is not None and e["t"] >= t_press for e in ev
             if e["event"] == "entry-opened" and e["detail"]["kind"] == "terminal"]
-    check(f"{label}: the button makes one terminal (after the click), and only one", made == [True], made)
+    check(f"{label}: Open Terminal makes one terminal, and only one", made == [True], made)
     sc = seen.get("screen") or ""
     check(f"{label}: the terminal's shell runs: input reaches it and its output comes back", "np-42" in sc, sc[-200:])
     end = last_pane(ev, t_press) if t_press is not None else None
-    check(f"{label}: the terminal is in the launcher's row: still two rows, e4 selected, now a terminal",
-          second(end, lambda x: x == "Terminal"), rows_of(end))
+    check(f"{label}: the terminal is a new lane e6 first, selected; the launcher's lane e4 and e2 stay",
+          third(end), rows_of(end))
     nav = read_nav(data)
     shape = [(r, [p.get("kind") for p in pages]) for r, pages in nav_rows(nav) or []] if nav else None
-    check(f"{label}: the file holds the two rows, row e4 the terminal (made by the button)",
-          made == [True] and shape == [("e4", ["terminal"]), ("e2", ["page"])], nav)
-    check(f"{label}: once the terminal has replaced the launcher, no Terminal button shows",
-          seen.get("after") is not None and not ui_shown(seen["after"], LAUNCHER_TERMINAL), seen.get("after"))
+    check(f"{label}: the file holds the three rows, row e6 the terminal, e4 the launcher",
+          shape == [("e6", ["terminal"]), ("e4", ["launcher"]), ("e2", ["page"])], nav)
     check(f"{label}: nothing was loaded from the server (the launcher asks for nothing)",
           not any("np-" in q for q in paths()), paths())
 
@@ -24516,9 +24669,9 @@ def scenario_new_on_bar():
         seen["entry"] = opened and opened["detail"]["entry"]
         seen["arrange"] = opened and logged(lambda e: e["event"] == "arrange" and e["detail"]["focus"] == seen["entry"],
                                             "the launcher focused", after=t_new)
-        t = press_terminal_button(st, "t13 terminal")
+        t = open_terminal(st, "t13 terminal")
         made = t and logged(lambda e: e["event"] == "entry-opened" and e["detail"]["kind"] == "terminal",
-                            "the Terminal button to make a terminal", after=t)
+                            "Open Terminal to make a terminal", after=t)
         if made and logged(is_event("terminal-ready", entry=made["detail"]["entry"]), "the terminal to be ready",
                            after=made["t"]):
             seen["terminal"] = bar_rects(st, "t13 terminal")
@@ -24667,12 +24820,11 @@ def scenario_home():
        e4, e4 focused; the pane shows the row as e3, then the launcher.
        navigator.toml keeps it: row e5's pages e3 (a page) and e4 (the
        launcher), and row e2's e1 the page typed.
-    3. From the empty view, a terminal (e1 in row e2, by New and the
-       launcher's Terminal button): Home is enabled; a click ends the
-       terminal and makes e1 the launcher in its place; the bar no longer
-       shows a terminal and opens its field (the launcher's state); the
-       launcher's Terminal button then makes a terminal there again. In
-       the empty view itself, before, Home is greyed.
+    3. From the empty view, a terminal (e1 in row e2, by Open
+       Terminal): Home is enabled; a click ends the terminal and makes e1
+       the launcher in its place; the bar no longer shows a terminal and
+       opens its field (the launcher's state). In the empty view itself,
+       before, Home is greyed.
 
     What fails on the code before T7: there is no Home button (every click
     and every bar-order check with Home fails). Before review round 2:
@@ -24852,9 +25004,6 @@ def scenario_home():
             return
         seen["address"] = logged(lambda e: e["event"] == "address" and e["detail"]["empty"] is True,
                                  "the bar told the launcher", after=t)
-        seen["t_again"] = t = press_terminal_button(st, "home terminal again")
-        seen["again"] = t and logged(is_event("entry-opened", entry="e1", kind="terminal"),
-                                     "the Terminal button to make e1 a terminal again", after=t)
 
     log = steps_run(None, terminal_run, data_dir=data, extra={"MAKO_TEST_SHELL": BASH})
     ev = events(log)
@@ -24872,8 +25021,6 @@ def scenario_home():
     pane = last_pane(ev, t_home, t_again) if t_home is not None else None
     check(f"{label}: from a terminal: the pane shows row e2 as New's launcher",
           pane_row_pages(pane, "e2") == [("e1", "New", "Launcher")], pane_row_pages(pane, "e2"))
-    check(f"{label}: from a terminal: Home's launcher is New's: its Terminal button makes a terminal there again",
-          bool(seen.get("again")), t_again)
 
 
 # ------------------------------------------------------------ anchoring (D127)
@@ -34335,8 +34482,8 @@ def scenario_launcher_shell():
        names the account's shell.
     2. The Shell set to /usr/bin/dash: the launcher showing is sent its
        state again, naming dash.
-    3. A launcher made then (New) names dash, and its Terminal button
-       starts /usr/bin/dash.
+    3. A launcher made then (New) names dash, and Open Terminal starts
+       /usr/bin/dash.
     4. The Shell emptied: a launcher made then names the account's shell
        again.
     5. A run of its own, its settings.toml naming /bin/fsh, which isn't
@@ -34363,10 +34510,9 @@ def scenario_launcher_shell():
             seen["new"] = logged(lambda e: e["event"] == "launcher-state" and e["detail"]["entry"] != "" and e["t"] >= t,
                                  "the new launcher's state", after=t)
             entry = seen["new"] and seen["new"]["detail"]["entry"]
-            pressed = entry and press_terminal_button(st, "the new launcher's Terminal button")
+            pressed = entry and open_terminal(st, "Open Terminal, Shell dash")
             seen["started"] = pressed and logged(lambda e: e["event"] == "shell-started" and e["t"] >= pressed,
                                                  "the terminal's shell started", after=pressed)
-        # The launcher became a terminal: a new one shows the card again.
         if settings_step(st, {"type": "shell", "path": ""}):
             t = time.time()
             if handled(st, "bar", {"type": "new"}):
@@ -34380,7 +34526,7 @@ def scenario_launcher_shell():
     check("launcher shell: the Shell set to /usr/bin/dash, the launcher showing names dash at once",
           sh("set") == "dash", sh("set"))
     started = (seen.get("started") or {}).get("detail") or {}
-    check("launcher shell: a launcher made then names dash, and its Terminal button starts /usr/bin/dash",
+    check("launcher shell: a launcher made then names dash, and Open Terminal starts /usr/bin/dash",
           sh("new") == "dash" and started.get("argv") == ["/usr/bin/dash"], (sh("new"), started))
     check("launcher shell: the Shell emptied, a launcher made then names the account's shell again",
           sh("emptied") == account, sh("emptied"))
@@ -34423,9 +34569,10 @@ def scenario_terminal_settings():
        can run (a file without its execute bit) or isn't a full path, says
        why, and keeps the old one; a good one is taken and saved.
     3. A settings.toml whose Shell isn't there, the Develop menu off: a
-       new terminal runs the account's shell (a command's output comes
-       back), with a notice naming the setting and the shell run instead:
-       the terminal's settings apply while their group is hidden."""
+       saved terminal, its lane selected, runs the account's shell (a
+       command's output comes back), with a notice naming the setting and
+       the shell run instead: the terminal's settings apply while their
+       group is hidden."""
     label = "terminal-settings"
     data = WORK / f"terminal-settings-{time.time_ns()}"
     data.mkdir()
@@ -34557,12 +34704,15 @@ def scenario_terminal_settings():
     data3 = WORK / f"terminal-settings-gone-{time.time_ns()}"
     data3.mkdir()
     (data3 / "settings.toml").write_text(settings_text("/no/such/shell", "", 13))
+    write_rows(data3, [("e2", ("e1", "", "terminal"), None)])
     gone = {}
 
     def run3(st):
         if not bar_ready():
             return
-        opened = new_terminal(st)
+        t = time.time()
+        opened = handled(st, "pane", {"type": "select", "row": "e2"}) \
+            and logged(is_event("terminal-ready", entry="e1"), "the saved terminal ready", after=t)
         if not opened:
             return
         gone["notice"] = logged(is_event("notice-added", kind="shell-fell-back"), "the shell's notice")
@@ -34576,7 +34726,7 @@ def scenario_terminal_settings():
     steps_run(None, run3, data_dir=data3)
     notice = (gone.get("notice") or {}).get("detail") or {}
     argv = (gone.get("started") or {}).get("argv") or []
-    check(f"{label}: a Shell that isn't there: the new terminal runs the account's shell",
+    check(f"{label}: a Shell that isn't there: the saved terminal runs the account's shell",
           len(argv) == 1 and argv[0] != "/no/such/shell" and "fallback-5" in (gone.get("screen") or ""),
           (argv, (gone.get("screen") or "")[-200:]))
     check(f"{label}: ... with a notice naming the setting, why, and the shell run instead",
@@ -36469,8 +36619,8 @@ def scenario_favorites():
             return
         items = launcher_items(st, "cards")
         seen["items"] = [i for i in items or [] if i.get("view") == "launcher"]
-        t = press_terminal_button(st, "cards terminal")
-        if not (t and logged(is_event("terminal-ready", entry="e1"), "the terminal ready", after=t)):
+        t = open_terminal(st, "cards terminal")
+        if not (t and logged(is_event("terminal-ready", entry="e3"), "the terminal ready", after=t)):
             return
         # The shell's own name for itself ($0, "-bash" for a login shell).
         xdo("type", "--delay", "40", "printf 'sh-%s-ell\\n' \"${0#-}\"")  # --delay: input pacing, not a wait
@@ -36497,7 +36647,7 @@ def scenario_favorites():
     detail = next((i.get("name") for i in items if i.get("mako") == "span#terminal-detail"), None)
     m = re.search(r"sh-([A-Za-z0-9_.+/-]+)-ell", seen.get("screen") or "")
     runs = m and Path(m.group(1)).name
-    check(f"{label}: Terminal's card names the shell a terminal made from it runs, in the home folder",
+    check(f"{label}: Terminal's card names the shell a terminal made now runs (Open Terminal's), in the home folder",
           bool(runs) and detail == f"{runs} in ~", (detail, runs))
     # The long title is the last card. Its face must be drawn (WebKit gives a
     # button's absolute-only flex child width 0, then aspect-ratio height 0),
@@ -47418,6 +47568,7 @@ SCENARIOS = {
     "bar-order": scenario_bar_order,
     "menu": scenario_menu,
     "develop-menu": scenario_develop_menu,
+    "open-terminal": scenario_open_terminal,
     "menu-markdown": scenario_menu_markdown,
     "menu-full-screen": scenario_menu_full_screen,
     "clear-browsing-data": scenario_clear_browsing_data,

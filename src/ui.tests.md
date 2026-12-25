@@ -569,6 +569,29 @@ fn new_makes_a_selected_launcher_row_at_the_start_of_the_list() {
 }
 ```
 
+Open Terminal adds a row as New does, but holding a terminal: first in
+the list, before any section, selected and focused, with a new page id
+and no address or title; the other rows stay. This fails if it turns the
+selected launcher or page into the terminal, or places the row elsewhere.
+
+```rust
+#[test]
+fn open_terminal_makes_a_selected_terminal_row_at_the_start_of_the_list() {
+    let mut n = sample();
+    let launcher = n.new_launcher();
+    let id = n.new_terminal();
+    assert_ne!(id, launcher);
+    assert_eq!(n.rows().len(), 6);
+    assert_eq!(&n.items()[2..], &sample_items());
+    let first = n.rows()[0];
+    assert_eq!(first.pages, vec![Page { id: id.clone(), title: String::new(), url: String::new(), kind: Kind::Terminal, zoom: None }]);
+    assert_eq!(section_of(&n, &first.id), None);
+    assert!(n.rows()[1].pages[0].is_launcher(), "the launcher stays");
+    assert_eq!(n.selected(), Some(first.id.as_str()));
+    assert_eq!(focused(&n), Some(id));
+}
+```
+
 Only a page of the launcher's kind is the launcher (UB-P1): a web page is
 not, with an address or with none (a page another page opened with no
 address), and a terminal is not. This fails if `is_launcher` is told by

@@ -991,6 +991,10 @@ list, before any section (D217), selected and focused, and return its page's id.
 the page the URL went to, so main knows which view to load it in. The page's id is
 taken first, then the row's.
 
+`new_terminal` is Open Terminal (D289): it adds a row holding a terminal,
+placed and selected as New's launcher row is, and returns its page's id;
+the terminal's shell starts when main builds its view.
+
 `choose_terminal` is the launcher's Terminal button: it makes the launcher
 `id` a terminal, keeping its id and its place. Only the launcher can be
 chosen from; any other page, a web page that has an address or a terminal,
@@ -1007,6 +1011,10 @@ left as it is and the call reports false.
 impl Navigator {
     pub fn new_launcher(&mut self) -> String {
         self.push(Kind::Launcher, "")
+    }
+
+    pub fn new_terminal(&mut self) -> String {
+        self.push(Kind::Terminal, "")
     }
 
     pub fn choose_terminal(&mut self, id: &str) -> bool {
@@ -11884,9 +11892,10 @@ Page Source, Empty Caches, Disable Caches (a check-mark item), User
 Agent (a submenu of seven, one checked, `UserAgent`: the same list on
 every system) and Open Terminal. The Develop menu's are
 `Command::develop`: in the menus only while Show Develop menu is on
-(`Settings::develop`, under "The menus"). These commands aren't built
-yet: each reaches a stub of main's, which logs and does nothing
-(`main.md`, "The browser's commands").
+(`Settings::develop`, under "The menus"). Open Terminal makes a terminal
+in a new lane; the others aren't built yet: each reaches a stub of
+main's, which logs and does nothing (`main.md`, "The browser's
+commands").
 
 ```rust
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
