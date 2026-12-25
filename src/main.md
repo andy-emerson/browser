@@ -539,7 +539,10 @@ struct Maker {
 
 A new page's view, built and kept until it is given a row: its page's id,
 the opener's, the address it was opened with, and what a running page
-holds of its view, the rule store that governs it included.
+holds of its view, the rule store that governs it included, and whether
+it was made with the engine's developer extras (`extras`, Show Develop
+menu as it was then): the setting may change before the view is given
+its row, and `take_born` then gives it the setting as it is.
 
 ```rust
 struct Born {
@@ -551,6 +554,7 @@ struct Born {
     view: WebView,
     nav: Rc<RefCell<ViewNavigator>>,
     store: Rc<Store>,
+    extras: bool,
 }
 ```
 
@@ -3258,7 +3262,7 @@ impl Browser {
             ViewEvent::FileChecked { url, refused } => self.file_checked(id, &url, refused),
             ViewEvent::Found(found) => self.found(id, found),
             ViewEvent::Selection(text) => self.use_selection(id, &text),
-            ViewEvent::Source(bytes) => self.source_read(id, bytes),
+            ViewEvent::Source { name, bytes } => self.source_read(id, &name, bytes),
         }
     }
 }
@@ -4994,6 +4998,12 @@ does. It is logged as `developer-extras`, with the setting and the
 number of views switched. An inspector already open stays open as
 Develop turns off, as Safari's does when its Develop menu is hidden
 (seen on Linux in the `inspector` scenario; unchecked on a Mac).
+Turning Develop off also undoes what only its items could undo: caches
+are turned back on if Disable Caches had them off, and every page that
+had a User Agent chosen is at Default again (its view's agent the
+platform's own, from its next load; the page isn't reloaded), logged as
+`agents-reset` with how many pages; nothing of either is left for a
+menu that is no longer there to show.
 
 **Show Web Inspector** and **Show JavaScript Console** open the engine's
 inspector for the page (`inspect`, `wrapper::show_inspector`): on the
@@ -5014,7 +5024,9 @@ decoded), which come back as the page's `ViewEvent::Source`; `source_read` keeps
 new address of the run's own (`markdown::source_page`, the first number
 not held), and opens it in a new lane, placed and selected as New
 places one (`open_lane`'s way), titled "Source of" and the page's title
-or, with none, its address. The text is the bytes as the server sent
+or, with none, its address, as they were when the source was asked
+for (the bytes are that page's, whatever the page has done since). The
+text is the bytes as the server sent
 them, read as UTF-8, not the page as its scripts have changed it: a
 page in another character set shows its bytes past ASCII garbled, each
 bad byte as U+FFFD (its declared charset isn't read). It is logged as `page-source`, with the new
@@ -5050,7 +5062,8 @@ the saved store's disk cache when it clears isn't cleared (a known
 limit of WebKit's, `linux.md`, "Caches"). It is logged as `caches-emptied` once every
 store has answered, with how many and whether all went well.
 
-**Disable Caches** (D295) is for the whole browser until quit, never
+**Disable Caches** (D295) is for the whole browser until quit (or
+until Develop turns off, above), never
 saved: `disable_caches` keeps it (the UI's `caches_off`, which the menus'
 mark shows) and sets it (`wrapper::set_caches_disabled`): on Linux one
 setting for the whole engine, which every view follows, those made later
@@ -5058,7 +5071,8 @@ included (`linux.md`, "Caches"). Logged as `caches-disabled`, with the
 setting. On the Mac there is no public way to do
 it, so the item stays a stub there (`wrapper::CAN_DISABLE_CACHES`).
 
-**User Agent** (D295) is per page, until quit, never saved: choosing
+**User Agent** (D295) is per page, until quit (or until Develop turns
+off, above), never saved: choosing
 one sets the active web page's (`choose_agent`: the UI's `agents`, by
 page id, which the menus' radio mark shows; Default is kept as no
 entry), gives its view the string (`viewer::agent_string`, Default the
@@ -5093,6 +5107,20 @@ impl Browser {
             }
         }
         testlog::event!("developer-extras", { "on": on, "views": switched });
+        if on {
+            return;
+        }
+        if self.ui.caches_off {
+            self.disable_caches(false);
+        }
+        let chosen: Vec<String> = std::mem::take(&mut self.ui.agents).into_keys().collect();
+        for id in &chosen {
+            if let Some(Running::Page(p)) = self.running.get(id) {
+                wrapper::set_user_agent(&p.view, None);
+            }
+        }
+        testlog::event!("agents-reset", { "pages": chosen.len() });
+        self.show_menus();
     }
 
     fn focused_web_page(&self) -> Option<(String, &PageView)> {
@@ -5112,14 +5140,19 @@ impl Browser {
     fn ask_source(&mut self) {
         let Some((id, p)) = self.focused_web_page() else { return };
         testlog::event!("page-source-asked", { "entry": id });
+        let name = match self.ui.rows.page(&id) {
+            Some(page) if !page.title.is_empty() => page.title.clone(),
+            Some(page) => page.url.clone(),
+            None => return,
+        };
         if wrapper::is_loading(&p.view) {
-            return self.source_read(&id, Err(ui::SourceMissing::Loading));
+            return self.source_read(&id, &name, Err(ui::SourceMissing::Loading));
         }
         let to = wrapper::ViewSender::new(&id, p.gen, self.proxy.clone());
-        wrapper::page_source(&p.view, viewer::markdown::MAX_BYTES, move |bytes| to.send(ViewEvent::Source(bytes)));
+        wrapper::page_source(&p.view, viewer::markdown::MAX_BYTES, move |bytes| to.send(ViewEvent::Source { name, bytes }));
     }
 
-    fn source_read(&mut self, id: &str, bytes: Result<Vec<u8>, ui::SourceMissing>) {
+    fn source_read(&mut self, id: &str, name: &str, bytes: Result<Vec<u8>, ui::SourceMissing>) {
         let bytes = match bytes {
             Ok(bytes) => bytes,
             Err(why) => {
@@ -5128,8 +5161,9 @@ impl Browser {
                 return;
             }
         };
-        let Some(page) = self.ui.rows.page(id) else { return };
-        let name = if page.title.is_empty() { page.url.clone() } else { page.title.clone() };
+        if self.ui.rows.page(id).is_none() {
+            return;
+        }
         let held = |url: &String| self.sources.contains_key(url) || self.ui.rows.rows().iter().flat_map(|r| &r.pages).any(|p| p.url == *url);
         let url = (self.sources.len() as u64 + 1..).map(viewer::markdown::source_page).find(|u| !held(u)).expect("a number not taken");
         let title = format!("Source of {name}");
@@ -8587,7 +8621,8 @@ impl Maker {
         };
         nav.borrow_mut().user_started(Some(&url));
         let response = wrapper::created(&view);
-        self.born.borrow_mut().push(Born { page, opener: opener.to_string(), url, gen, to, view, nav, store });
+        let extras = self.develop.get();
+        self.born.borrow_mut().push(Born { page, opener: opener.to_string(), url, gen, to, view, nav, store, extras });
         let _ = self.proxy.send_event(AppEvent::Born);
         response
     }
@@ -8615,6 +8650,9 @@ impl Browser {
                 testlog::event!("new-window-refused", { "entry": b.opener, "url": b.url });
                 self.maker.governing.borrow_mut().remove(&b.page);
                 continue;
+            }
+            if b.extras != self.maker.develop.get() {
+                wrapper::set_developer_extras(&b.view, self.maker.develop.get());
             }
             let running = PageView {
                 _watch: url_watch(&b.view, &b.to),

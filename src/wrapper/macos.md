@@ -4239,7 +4239,8 @@ must not; its answer comes back on the main queue (`dispatch2`, as
 - **Refused** (`EPERM`, `ui::DownloadFailure::from_folder_check`): WebKit
   is told no file (its completion is given nil, which cancels the
   download), wry isn't asked, and the download is reported failed with
-  the reason, "Mako isn't allowed to save to Downloads." (`refused`,
+  the reason, "Mako isn't allowed to save to" and the folder's name
+  ("…to save to Downloads." for the Downloads folder; `refused`,
   below), which main also says in a notice whose button opens System
   Settings there (`open_files_and_folders_settings`).
 - **Cancelled or ended meanwhile** (`answered`): the user cancelled the
@@ -4253,14 +4254,16 @@ must not; its answer comes back on the main queue (`dispatch2`, as
   times the download out after about a minute (`NSURLErrorDomain` -1001,
   no resume data; seen on a Mac on 2026-12-24). Such an end is
   `Unanswered` (`ended_early`): Failed, "The download ended while macOS
-  was asking whether Mako may save to Downloads.", under the name the
+  was asking whether Mako may save to" and the folder's name (Downloads,
+  say), under the name the
   site suggested, with a notice offering Open System Settings
   (`main.md`; `ui.md`, `DownloadUnanswered`, says why that notice).
 
 The download's entry is in the list from the start (`follow`), so a
 download waiting on macOS's question shows under the site's suggested
 name (`asking`), with no file yet, and says "Waiting for macOS's
-permission to save to Downloads…" in place of its bytes (the Downloads
+permission to save to" and the folder's name ("…to save to
+Downloads…" for the Downloads folder) in place of its bytes (the Downloads
 tab, from the item's `waiting`). Its row offers Cancel and no Pause: Pause applies only once wry has
 placed the file (`pause` asks for `saved`, and the Downloads tab greys it
 while the item has no path, `ui.md`), since pausing a download with no

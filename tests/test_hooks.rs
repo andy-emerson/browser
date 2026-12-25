@@ -190,7 +190,8 @@ const HOOKS: &[&str] = &[
     // M5 part 2 T9b: the folder chooser's answers (main.md, "The settings").
     "MAKO_TEST_FOLDER_CHOICE",
     "MAKO_TEST_EXTRA_NOTICE",
-    // W4 T4: the launcher's file picker's answers (main.md, "The drop card").
+    // W4 T4: the file picker's answers, for File › Open File… (main.md,
+    // "Open File…").
     "MAKO_TEST_FILE_CHOICE",
     // W6 T3: a table's count held back (main.md, `test_count_delay`).
     "MAKO_TEST_COUNT_DELAY_MS",

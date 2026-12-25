@@ -595,7 +595,8 @@ What a page's view or shell reports:
   `open_page`).
 - `Source`: the bytes of the page's main resource, as the engine read
   them for Show Page Source (`page_source`, D294), or why there are none
-  (`ui::SourceMissing`).
+  (`ui::SourceMissing`), with the page's name (its title, or its address)
+  as it was when the source was asked for.
 - `SignInSent`: a name and password typed in an address were just sent,
   answering the page's request for a sign-in (`ui::ViewNavigator`'s
   `typed_sign_in`): the site as the address names it and the user name as
@@ -649,7 +650,7 @@ pub enum ViewEvent {
     FileBehind { link: String, file: String },
     FileChecked { url: String, refused: Option<ui::Refused> },
     SignInSent { site: String, name: String },
-    Source(Result<Vec<u8>, ui::SourceMissing>),
+    Source { name: String, bytes: Result<Vec<u8>, ui::SourceMissing> },
 }
 ```
 

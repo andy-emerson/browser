@@ -6648,7 +6648,8 @@ when the server didn't say, and why it failed, in words, for a failure
 the list can say (`DownloadFailure::reason`), `None` otherwise, and the
 folder macOS is asking the user about for it (`waiting`, by its name),
 while it waits on that, `None` otherwise: the row then says "Waiting for
-macOS's permission to save to Downloads…" in place of its bytes. The
+macOS's permission to save to" the folder's name ("…to save to
+Downloads…" for the Downloads folder) in place of its bytes. The
 Downloads tab offers Pause only for a running download whose file is
 decided (its path set): until then there is nothing to pause and resume
 into (on macOS a download waits there while macOS asks the user about
@@ -13031,13 +13032,15 @@ page, or a JSON page in the grid, `shows_as_table`) or an error page,
 where the Mac greys them and the ☰ menu leaves them out, and so are the
 User Agent's seven (`for_web_pages`: a page's agent is a web page's);
 the others are for every kind, and always apply. New Document and Open File… always
-apply. Two kinds of item carry a mark (`checked`): Disable Caches, a
+apply, but for one exception: on the Mac, where a page in full screen
+has a window of its own, Open File… does nothing over that page
+(`main.md`, "The browser's commands"). Two kinds of item carry a mark (`checked`): Disable Caches, a
 check mark while caches are off, and the User Agent's seven, the one
 in use checked, as Safari marks them. Disable Caches is checked while
 `caches_off` says caches are off, which main keeps (D295: for the whole
-browser, until quit, never saved; `main.md`, "The Develop menu"). The
+browser, until quit or Develop turns off, never saved; `main.md`, "The Develop menu"). The
 User Agent checked is the active page's (`agent`, from `agents`, which
-main keeps by page id: per page, until quit, never saved, D295); a page
+main keeps by page id: per page, until quit or Develop turns off, never saved, D295); a page
 none was chosen for, and every page that isn't a web page, is at
 Default.
 

@@ -15,7 +15,8 @@
 //!   view made while Develop is off is never touched), which only
 //!   `open_page` and a page's new page (`open_new`) call, and `set_develop`
 //!   (each running web page's view, inside its `Running::Page` arm's
-//!   braces), `wrapper::show_inspector`
+//!   braces), and `take_born` (a new page's view, already a content view,
+//!   only where Develop changed since it was made), `wrapper::show_inspector`
 //!   and `wrapper::page_source` only on `focused_web_page`'s view, which is
 //!   a `Running::Page`'s only, and `wrapper::developer_extras` only in the
 //!   test hooks' read (`log_devtools`);
@@ -123,7 +124,7 @@ fn body_of(code: &str, name: &str) -> String {
 #[test]
 fn main_switches_developer_extras_on_content_views_only() {
     let main = read("tangled/main.rs");
-    assert_eq!(callers(&main, "wrapper::set_developer_extras("), ["content_view", "set_develop"]);
+    assert_eq!(callers(&main, "wrapper::set_developer_extras("), ["content_view", "set_develop", "take_born"]);
     assert_eq!(callers(&main, "wrapper::show_inspector("), ["inspect"]);
     assert_eq!(callers(&main, "wrapper::page_source("), ["ask_source"]);
     assert_eq!(callers(&main, "wrapper::developer_extras("), ["log_devtools"]);
@@ -139,6 +140,11 @@ fn main_switches_developer_extras_on_content_views_only() {
     let arm = set_develop.find("if let Running::Page(p) = running").expect("set_develop switches web pages' views only");
     assert!(braced(&set_develop, arm).contains("wrapper::set_developer_extras(&p.view, on)"), "inside the Running::Page arm's braces");
     assert_eq!(set_develop.matches("set_developer_extras(").count(), 1);
+
+    let take_born = body_of(&main, "take_born");
+    let changed = take_born.find("if b.extras != self.maker.develop.get()").expect("a new page's view is switched only if Develop changed");
+    assert!(braced(&take_born, changed).contains("wrapper::set_developer_extras(&b.view, self.maker.develop.get())"), "inside that gate");
+    assert!(take_born.contains("Running::Page(running)"), "take_born adopts a web page's view");
 
     for user in ["inspect", "ask_source"] {
         let body = body_of(&main, user);

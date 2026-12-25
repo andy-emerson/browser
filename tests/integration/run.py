@@ -21556,6 +21556,8 @@ def scenario_caches():
        fetch it; so do two loads in a new lane made while caches are off.
     4. Disable Caches again: unchecked; of two loads the second doesn't
        fetch it: caching resumes.
+    Last, Disable Caches on and then Develop turned off: caches are on
+    again (caches-disabled, off false), and caching resumes.
 
     Fails on the code before: both items reach a stub, and the cache
     serves every load after the first."""
@@ -21646,10 +21648,22 @@ def scenario_caches():
         if not (flip(st, False) and finished(f"{b}/hist?n=between", t)):
             return
         seen["untrusted"] = phase(st, "untrusted")
+        e = command(st, "disable-caches", "caches-disabled", "Disable Caches on, before Develop off")
+        seen["off before"] = e and e["detail"]
+        t = time.time()
+        if not settings_step(st, {"type": "develop", "on": False}):
+            return
+        e = logged(lambda e: e["event"] == "caches-disabled", "caches on again as Develop turns off", after=t)
+        seen["develop off"] = e and e["detail"]
+        seen["after develop off"] = [load(st), load(st)]
         seen["end"] = True
 
     steps_run(None, drive, data_dir=data)
     check(f"{label}: control: every step was reached", seen.get("end") is True, sorted(seen))
+    check(f"{label}: Develop turned off with caches off turns them back on: caching resumes",
+          (seen.get("off before") or {}).get("off") is True and (seen.get("develop off") or {}).get("off") is False
+          and (seen.get("after develop off") or [None, None])[1] == 0,
+          (seen.get("off before"), seen.get("develop off"), seen.get("after develop off")))
     for mode in ("trusted", "untrusted"):
         g = seen.get(mode) or {}
         check(f"{label}: {mode}: control: the first load fetches the image, the second has it from the cache",
@@ -21695,6 +21709,8 @@ def scenario_user_agent():
     3. B, selected: asked for, and seeing, WebKitGTK's own; the mark is
        Default there. Back on A, the mark is Firefox again.
     4. Default for A: its own again.
+    5. Chrome for A again, then Develop turned off: every page is at
+       Default again (agents-reset), and A's next load says its own.
 
     Fails on the code before: the items reach a stub, and nothing changes
     what a page is sent or sees."""
@@ -21748,6 +21764,15 @@ def scenario_user_agent():
             return
         seen["a again mark"] = mark()
         seen["default"] = choose(st, "default")
+        seen["chrome again"] = choose(st, "chrome")
+        t = time.time()
+        if not settings_step(st, {"type": "develop", "on": False}):
+            return
+        seen["reset"] = logged(lambda e: e["event"] == "agents-reset", "the agents reset", after=t)
+        t = time.time()
+        if not handled(st, "bar", {"type": "navigate", "input": f"{b}/ua-page?n=a"}):
+            return
+        seen["after off"] = report("a", t)
         seen["end"] = True
 
     steps_run(None, drive, data_dir=data)
@@ -21766,6 +21791,11 @@ def scenario_user_agent():
           seen.get("a again mark"))
     got = seen.get("default") or ((None, None), None)
     check(f"{label}: Default for A: its own agent again", got[0] == (own, own) and got[1] == ["user-agent-default"], got)
+    got = seen.get("chrome again") or ((None, None), None)
+    check(f"{label}: control: Chrome for A again", got[0] == (UA_CHROME, UA_CHROME), got)
+    check(f"{label}: Develop turned off returns every page to Default: A's next load says the browser's own",
+          ((seen.get("reset") or {}).get("detail") or {}).get("pages") == 1 and seen.get("after off") == (own, own),
+          (seen.get("reset"), seen.get("after off")))
 
 
 DEVELOP_SETTINGS = ('version = 5\nhome = ""\ndownloads = ""\nzoom = 1.0\nappearance = "system"\noption-as-meta = false\n'
