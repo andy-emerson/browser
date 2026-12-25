@@ -77,7 +77,7 @@ allowed, and are judged as a page's navigation would be, by the hook.
 The checks, in order: a target that doesn't parse is refused; a typed
 `javascript:` URL is refused; a new document's address (`mako-new:`,
 `markdown.md`, "A new document") is refused, typed or not: only the
-browser's own New Markdown makes one, never through a navigation; so is
+browser's own New Document makes one, never through a navigation; so is
 a page's source's (`mako-source:`, `markdown.md`, "A page's source"),
 which only Show Page Source makes; a URL with a username or password is refused,
 whatever its scheme; plain `http:` is refused unless its host is on the
@@ -1681,8 +1681,7 @@ pub fn start_folder() -> Option<std::path::PathBuf> {
 
 `default_shell` is the program the default shell is: portable-pty's own
 choice, the one `new_default_prog` runs (`$SHELL` where it can be run,
-otherwise the user's entry in the password database). The launcher names
-it on its Terminal card (`main.md`, `push_launcher`).
+otherwise the user's entry in the password database).
 
 ```rust
 pub fn default_shell() -> String {

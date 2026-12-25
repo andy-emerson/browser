@@ -576,6 +576,20 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     endSuggest();
     if (!state.emptyPage) deactivate();
   });
+  // Whether the field holds the keyboard, told to Rust each time it
+  // changes (field-focus), for the start page's search box (D290): the
+  // field focused while this page has the keyboard. The page losing the
+  // keyboard (another view clicked) is the window's blur.
+  let fieldFocused = false;
+  const tellField = (on) => {
+    if (on === fieldFocused) return;
+    fieldFocused = on;
+    send({ type: "field-focus", focused: on });
+  };
+  input.addEventListener("focus", () => tellField(document.hasFocus()));
+  input.addEventListener("blur", () => tellField(false));
+  window.addEventListener("focus", () => tellField(document.activeElement === input && !input.hidden));
+  window.addEventListener("blur", () => tellField(false));
   // The page never takes a drop (D7, D45): a drop from outside is taken
   // natively, out of the page's sight (wrapper::guard_drags; M5 T12), and
   // one from inside the bar does nothing.

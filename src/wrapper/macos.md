@@ -1755,24 +1755,21 @@ impl ViewWindow {
 
 ## The file picker
 
-The launcher's drop card (W4) opens AppKit's own open panel
-(`NSOpenPanel`), choosing one file, no folders, run as a sheet on the
+Open File… (D290) opens AppKit's own open panel
+(`NSOpenPanel`), choosing one file of any kind, no folders, run as a sheet on the
 browser's window (`beginSheetModalForWindow:completionHandler:`), as
 the folder chooser above is on the Settings window. Its answer comes to
 the completion handler: the file's path for `NSModalResponseOK` (1), if
 its URL is a file's, none otherwise; it is handed on (`done`). One sheet
-at a time on the window (`attachedSheet`): a second click while one is up
-does nothing, logged as skipped. Given extensions (`only`, the Table
-card's, W6), the panel offers only files named with one of them
-(`allowedFileTypes`, deprecated since macOS 12 for content types but
-still answered, and the extensions are what the reader goes by). Public API only (D160). The test log has
+at a time on the window (`attachedSheet`): a second Open File… while one
+is up does nothing, logged as skipped. Public API only (D160). The test log has
 `file-chooser` as it shows (`open`) and as it is answered (`closed`).
 
 Unchecked on a Mac: all of it, written from Apple's documentation.
 
 ```rust
 impl Container {
-    pub fn choose_file(&self, title: &str, only: &[&str], done: impl Fn(Option<PathBuf>) + 'static) {
+    pub fn choose_file(&self, title: &str, done: impl Fn(Option<PathBuf>) + 'static) {
         let window = self.window.ns_window() as *mut AnyObject;
         let sheet: *mut AnyObject = unsafe { msg_send![window, attachedSheet] };
         if !sheet.is_null() {
@@ -1785,11 +1782,6 @@ impl Container {
             let _: () = msg_send![&*panel, setCanChooseDirectories: false];
             let _: () = msg_send![&*panel, setAllowsMultipleSelection: false];
             let _: () = msg_send![&*panel, setMessage: &*NSString::from_str(title)];
-            if !only.is_empty() {
-                let types: Vec<Retained<NSString>> = only.iter().map(|ext| NSString::from_str(ext)).collect();
-                let types = NSArray::from_retained_slice(&types);
-                let _: () = msg_send![&*panel, setAllowedFileTypes: &*types];
-            }
             let answered = panel.clone();
             let handler = RcBlock::new(move |response: isize| {
                 let file = if response == 1 {
@@ -1804,7 +1796,7 @@ impl Container {
             });
             let _: () = msg_send![&*panel, beginSheetModalForWindow: window, completionHandler: &*handler];
         }
-        crate::testlog::event!("file-chooser", { "state": "open", "only": only });
+        crate::testlog::event!("file-chooser", { "state": "open" });
     }
 }
 ```
@@ -2109,7 +2101,7 @@ static OVER_KEY: [u8; 1] = [0];
 `DropTarget` is that view. As a drag enters and moves it says "copy" if
 it would hand `takes` anything (`carried`), and at the drop it hands it
 over and answers whether `takes` took it. A drag it would take entering
-tells `over` so (`Takes::over`, the launcher's drop card, W4); the drag
+tells `over` so (`Takes::over`, the launcher's outline); the drag
 leaving it (`draggingExited:`), dropped (`performDragOperation:`) or
 ended (`draggingEnded:`) tells it the drag is gone. Unchecked on a Mac:
 the outline written from AppKit's documentation of these calls.

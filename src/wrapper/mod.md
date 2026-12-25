@@ -276,7 +276,7 @@ Q18's refusal of a file dragged over the bar).
 `Takes` is what such a view is given: `take`, its `Drops`, and `over`,
 called with `true` when a drag it would take comes over the view and
 with `false` when that drag leaves it or is dropped, so the view can show
-that a drop would be taken (the launcher's drop card, W4) though its page
+that a drop would be taken (the launcher's outline) though its page
 never sees the drag. `over` may be called with the same value twice.
 
 ```rust
@@ -373,7 +373,7 @@ outside dropped on the bar is `BarDropped`: the one item the bar took
 (`bar_drops`, below), a file's address included (M5 Q10), unchecked, and
 whether it came from one of our views (D147; M5 T12).
 
-Besides the views' own, eight events come from outside them: `Divider`, sent on every
+Besides the views' own, these events come from outside them: `Divider`, sent on every
 motion of a drag of a divider, with the divider's place among the row's
 dividers (0 the leftmost) and the pointer's x in the window;
 `DividerPressed`, a press on a divider, which closes the popup and the
@@ -391,6 +391,9 @@ item (the Mac: `macos.md`, "The menu bar");
 `FolderChosen`, the system's folder chooser answered (`ViewWindow::choose_folder`,
 for the settings' Downloads folder, D180): the folder chosen, a place
 with no local path, or a cancel (`ui::FolderChoice`);
+`FileChosen`, the system's file picker answered with a file
+(`Container::choose_file`, for Open File…, D290): its `file:` address,
+and the page that was active when it was asked for;
 `SaveChosen`, the system's save panel answered (`Container::choose_save`,
 for a Markdown page's Save As…, number `n`): the file chosen, or none for
 a cancel;
@@ -427,6 +430,7 @@ pub enum AppEvent {
     Born,
     Command(ui::Command),
     FolderChosen(ui::FolderChoice),
+    FileChosen { url: String, at: ui::Asker },
     SaveChosen { n: u64, path: Option<PathBuf> },
     Quit,
     Wake,
@@ -478,9 +482,7 @@ What a page's view or shell reports:
   its rows (`grid::Reply`), for its grid page.
 - `ErrorPage`: a validated message from an error page's view (D141).
 - `Dropped`: what a drag from outside dropped on a launcher (`Drops`,
-  D143), unchecked, and whether it came from one of our views (D147); or
-  the file the user picked from its drop card (W4), as a drop from
-  outside of that one file.
+  D143), unchecked, and whether it came from one of our views (D147).
 - `DragOver`: a drag the launcher would take came over it (`true`), or
   left it or was dropped (`false`) (`Takes::over`, W4).
 - `Clicked`: the user pressed a mouse button on the view.
@@ -1048,7 +1050,7 @@ has the drag listener below as its setup script in a test-hooks build. It takes 
 carried becomes `ViewEvent::Dropped`, with the same key, and is checked
 in `main.rs`. A drag it would take coming over it, and leaving or
 dropped, becomes `ViewEvent::DragOver`, with the same key, so main can
-outline its drop card (W4); the bar's drags show nothing of the kind.
+outline the launcher; the bar's drags show nothing of the kind.
 
 ```rust
 pub fn build_launcher(container: &Container, to: &ViewSender) -> wry::Result<WebView> {
@@ -1150,7 +1152,7 @@ messages to (`viewer::MAX_PASTE_BYTES`), so the two can't disagree.
 
 A terminal takes drops from outside (D221), as the launcher and the bar
 do: natively, never shown to its page, through `takes`, which tells the
-drag it may copy (`over` does nothing: a terminal shows no drop card).
+drag it may copy (`over` does nothing: a terminal shows no outline).
 What the drop carried becomes text (`terminal_drops`), which goes to main
 as `TerminalDrop`, and from there to the page, which pastes it as it
 pastes the clipboard (`main.md`, "Terminal messages"): the paste guard
@@ -2651,7 +2653,7 @@ as `markdown-refused` (`NewWindow`), and the bar says so, as for a
 refused link of the page.
 
 So is a new page for a new document's address (`mako-new:`, W5), which
-only the browser's New Markdown makes: a row holding it would open the
+only the browser's New Document makes: a row holding it would open the
 user's document there; and one for a page's source's (`mako-source:`),
 which only Show Page Source makes, for the same reason. Each is logged
 as a refused navigation (`Refuse(NewDocument)`, `Refuse(PageSource)`),

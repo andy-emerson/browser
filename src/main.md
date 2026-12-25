@@ -349,10 +349,12 @@ once the loop has ended, when there is no one left to tell.
   `closing`, the questions asked about unsaved edits, the Save As panel
   up and the saves being written, and what follows each ("Save As",
   "Closing with unsaved edits"), and `new_documents`, the addresses of the new documents New
-  Markdown has made this run, the only ones that open as a document ("A
+  Document has made this run, the only ones that open as a document ("A
   new document"); `sources`, each page's source Show Page Source has
   opened this run, by its address (`markdown::source_page`, "The Develop
-  menu"), the only addresses that open as one; and `typed_sign_in`, the name and password split from an
+  menu"), the only addresses that open as one; `field_focused`, whether
+  the bar's address field has the keyboard, which the start page's search
+  box shows ("The launcher's messages"); and `typed_sign_in`, the name and password split from an
   address just typed, with the page it goes to, while `navigate_user`
   hands it to that page's load (`load_user`); `link_asked`, the
   question each terminal's notice, or a notice for a web page, asks
@@ -442,6 +444,8 @@ struct Browser {
     closing: Closing,
     new_documents: std::collections::HashSet<String>,
     sources: HashMap<String, PageSource>,
+    field_focused: bool,
+    field_shown: Option<String>,
     full_screen: Option<String>,
     may_full_screen: Rc<RefCell<Option<String>>>,
     full_screen_asked: HashMap<String, KeyboardWas>,
@@ -1069,6 +1073,8 @@ impl Browser {
             closing: Closing::default(),
             new_documents: std::collections::HashSet::new(),
             sources: HashMap::new(),
+            field_focused: false,
+            field_shown: None,
             full_screen: None,
             may_full_screen: Rc::default(),
             full_screen_asked: HashMap::new(),
@@ -1513,6 +1519,7 @@ impl Browser {
             Event::UserEvent(AppEvent::Born) => self.adopt(),
             Event::UserEvent(AppEvent::Command(command)) => self.command(command),
             Event::UserEvent(AppEvent::FolderChosen(choice)) => self.folder_chosen(choice),
+            Event::UserEvent(AppEvent::FileChosen { url, at }) => self.file_chosen(&url, at),
             Event::UserEvent(AppEvent::SaveChosen { n, path }) => self.save_chosen(n, path),
             Event::UserEvent(AppEvent::Lists(event)) => self.handle_lists(event),
             #[cfg(feature = "test-hooks")]
@@ -1634,6 +1641,8 @@ impl Browser {
             ChromeMessage::Ready {} => {
                 #[cfg(feature = "test-hooks")]
                 ready_once(&mut self.bar_ready, &self.bar);
+                self.field_focused = false;
+                self.update_field();
                 self.ui.forget_bar();
                 self.arrange();
                 let unopened: Vec<String> = self.ui.rows.shown().into_iter().filter(|id| self.viewless(id)).collect();
@@ -1661,6 +1670,7 @@ impl Browser {
             ChromeMessage::Stop {} => self.act(ui::Command::Stop),
             ChromeMessage::ToggleTrust {} => self.toggle_trust(),
             ChromeMessage::ToggleFavorite {} => self.act(ui::Command::ToggleFavorite),
+            ChromeMessage::FieldFocus { focused } => self.field_focus(focused),
         }
     }
 
@@ -3137,13 +3147,14 @@ press or a drag there (`end_drag_here`, above).
 ```rust
 fn acts_elsewhere(event: &Event<'_, AppEvent>) -> bool {
     match event {
-        Event::UserEvent(AppEvent::Chrome(m)) => !matches!(m, ui::ChromeMessage::Ready {}),
+        Event::UserEvent(AppEvent::Chrome(m)) => !matches!(m, ui::ChromeMessage::Ready {} | ui::ChromeMessage::FieldFocus { .. }),
         Event::UserEvent(
             AppEvent::Command(_)
             | AppEvent::BarPressed
             | AppEvent::FindPressed
             | AppEvent::DividerPressed
             | AppEvent::BarDropped { .. }
+            | AppEvent::FileChosen { .. }
             | AppEvent::View { event: ViewEvent::Clicked, .. }
             | AppEvent::Suggest(ui::SuggestMessage::Pick { .. }),
         ) => true,
@@ -3498,21 +3509,28 @@ impl Browser {
 
 ### The launcher's messages
 
-The launcher (D118) says when its page is ready, which is logged for the
-tests (`launcher-ready`); in a test-hooks build it is recorded in its
-running view and, the first time, the view is given the test hooks'
-navigation, as the bar and the pane are. The user choosing
-Terminal makes the launcher's page a terminal (`ui::Navigator::choose_terminal`,
-which keeps its id and its row); on the empty view's launcher, which has
-no page, it makes a new launcher row (`ui::Navigator::new_launcher`) and
-that its terminal. The launcher's view is then dropped and
-`apply` builds the terminal's in its place, as it builds any page's view,
-and saves. The choice is taken only from the page's current view, and only
-while that view is a launcher: `is_current` has already dropped a message
-from an old view, and the navigator refuses any page that isn't the
-launcher. It is the user acting, as a pane action is, so the bar's notice
-goes. When the page is ready it is sent the favorites
-(`push_launcher`), and its favorites' two controls (M6 T16) act only on
+The launcher (D118), the start page (D290), says when its page is ready,
+which is logged for the tests (`launcher-ready`); in a test-hooks build
+it is recorded in its running view and, the first time, the view is
+given the test hooks' navigation, as the bar and the pane are. A press
+on its search box (`search`, which names nothing) gives the bar's
+address field the keyboard, its text selected (`open_address`), so what
+the user types goes to the field and never through the launcher's
+channel: the search box *is* the address field, with its engine and its
+suggestions kept on the machine until Return (D216). The field says
+when it gains or loses the keyboard (`ChromeMessage::FieldFocus`), and
+every launcher running is told (`window.mako.field`, `tell_field`,
+logged as `launcher-field`), so the box shows a caret and a focused
+outline while what is typed goes to the field: only the box of the
+launcher that is the active viewer (the empty view's when nothing is
+selected; `field_launcher`), so a launcher beside the active page in a
+lane shows none. Which launcher shows it (`field_shown`) is worked out
+again whenever the field's focus changes and whenever the bar is told
+its state (`push_bar_as`), which every change of the active viewer does;
+a launcher is told only when its own look changes, and a launcher
+starting is told its look as it is ready. The bar's page starting again
+(its `ready`) has no focused field, so the box's look goes with it. When the page is ready it is sent the favorites
+(`push_launcher`) and whether the field has the keyboard, and its favorites' two controls (M6 T16) act only on
 a favorite in the list (`ui::Ui::favorite_asked`): opening a page opens
 it in the launcher's place as one address dropped there is (`dropped`,
 below: checked as typed, the launcher's view dropped and the page built
@@ -3521,9 +3539,7 @@ in its place); opening a lane opens it in the launcher's place
 dropped and `apply` building the pages); from the empty view's launcher
 it opens as a new lane (`open_lane`, under "The tabs' messages"); and
 removing either takes it off the list (`favorites_changed`, under "The
-favorites"). Its drop card (W4) asks for the file picker (`pick_file`,
-under "The drop card"), and its New Markdown card (W5) for a new
-document in its place (`new_document`, under "A new document").
+favorites").
 
 ```rust
 impl Browser {
@@ -3538,6 +3554,11 @@ impl Browser {
                 testlog::event!("launcher-ready", { "entry": id });
                 self.read_background(id);
                 self.push_launcher(id);
+                self.tell_field(id, self.field_launcher().as_deref() == Some(id));
+            }
+            LauncherMessage::Search {} => {
+                testlog::event!("launcher-message", { "entry": id, "message": "Search" });
+                self.open_address();
             }
             LauncherMessage::OpenFavorite { ref url } | LauncherMessage::RemoveFavorite { ref url } => {
                 let name = if matches!(message, LauncherMessage::OpenFavorite { .. }) { "OpenFavorite" } else { "RemoveFavorite" };
@@ -3558,44 +3579,62 @@ impl Browser {
                     None => {}
                 }
             }
-            LauncherMessage::OpenFile {} => {
-                testlog::event!("launcher-message", { "entry": id, "message": "OpenFile" });
-                self.pick_file(id, "Open File", &[]);
-            }
-            LauncherMessage::OpenTable {} => {
-                testlog::event!("launcher-message", { "entry": id, "message": "OpenTable" });
-                self.pick_file(id, "Open Table", grid::TABLE_CARD);
-            }
-            LauncherMessage::Terminal {} => {
-                testlog::event!("launcher-message", { "entry": id, "message": "Terminal" });
-                let page = if id == EMPTY { self.ui.rows.new_launcher() } else { id.to_string() };
-                if self.ui.rows.choose_terminal(&page) {
-                                self.stop(id);
-                    self.apply();
-                }
-            }
-            LauncherMessage::NewMarkdown {} => {
-                testlog::event!("launcher-message", { "entry": id, "message": "NewMarkdown" });
-                self.new_document(id);
-            }
         }
+    }
+
+    fn field_focus(&mut self, focused: bool) {
+        self.field_focused = focused;
+        self.update_field();
+    }
+
+    // The launcher whose box shows the field focused: the active viewer's,
+    // the empty view's when nothing is selected, and only while the
+    // field has the keyboard.
+    fn field_launcher(&self) -> Option<String> {
+        let active = self.focused().unwrap_or_default();
+        (self.field_focused && matches!(self.running.get(&active), Some(Running::Launcher(_)))).then_some(active)
+    }
+
+    fn update_field(&mut self) {
+        let want = self.field_launcher();
+        if want == self.field_shown {
+            return;
+        }
+        if let Some(was) = self.field_shown.take() {
+            self.tell_field(&was, false);
+        }
+        if let Some(now) = &want {
+            self.tell_field(now, true);
+        }
+        self.field_shown = want;
+    }
+
+    fn tell_field(&self, id: &str, on: bool) {
+        let Some(Running::Launcher(l)) = self.running.get(id) else { return };
+        testlog::event!("launcher-field", { "entry": id, "focused": on });
+        let _ = l.view.evaluate_script(&format!("window.mako && window.mako.field && window.mako.field({on});"));
     }
 }
 ```
 
 ### A new document
 
-The launcher's New Markdown card (W5 task 5) opens the editor on a new,
-empty document, in Edit, in the launcher's place: as Terminal does, the
-launcher's page becomes it, keeping its id and its row, and on the empty
-view's launcher a new launcher row is made for it first. Its page is a
+File › New Document (D290) opens the editor on a new, empty document,
+in Edit. Over a launcher (`from`, the active viewer when it is one, or
+the empty view's) it is made in the launcher's place: the launcher's
+page becomes it, keeping its id and its row, and on the empty view's
+launcher a new launcher row is made for it first; an error page shown in
+the launcher's place (an address refused there) goes with it, as when a
+typed address takes the place (`clear_refusal`). Over any other page it
+is made in a new lane, first and selected, as New's lane is (a new
+launcher row, made the document at once), and the page stays. Its page is a
 web page whose address is the next new document's
 (`markdown::new_document`, the first number neither made this run nor
 held by a page of the rows, as a navigator file written by hand could
 hold one: so no two are alike, and no such page becomes a document),
 titled "Untitled", and its mode is Edit (`modes`).
 
-**Only New Markdown makes one.** A page opens as a new document only if
+**Only New Document makes one.** A page opens as a new document only if
 its address is one this action made this run (`new_documents`, asked by
 `open`). Nothing else can put one in a page: the request policy refuses
 a `mako-new:` address to every navigation, typed, dropped or a page's
@@ -3623,10 +3662,13 @@ lasts the run, and closing its page drops its text (`prune_docs`).
 
 ```rust
 impl Browser {
-    fn new_document(&mut self, id: &str) {
+    fn new_document(&mut self, from: Option<&str>) {
         let held = |url: &String| self.new_documents.contains(url) || self.ui.rows.rows().iter().flat_map(|r| &r.pages).any(|p| p.url == *url);
         let url = (self.new_documents.len() as u64 + 1..).map(viewer::markdown::new_document).find(|u| !held(u)).expect("a number not taken");
-        let page = if id == EMPTY { self.ui.rows.new_launcher() } else { id.to_string() };
+        let page = match from {
+            Some(id) if id != EMPTY => id.to_string(),
+            _ => self.ui.rows.new_launcher(),
+        };
         if !self.ui.rows.dropped(&page, std::slice::from_ref(&url)) {
             return;
         }
@@ -3635,7 +3677,10 @@ impl Browser {
         self.judged.remove(&page);
         self.ui.rows.set_title(&page, "Untitled");
         self.modes.insert(page, (url, ui::Mode::Edit));
-        self.stop(id);
+        if let Some(id) = from {
+            self.clear_refusal(id);
+            self.stop(id);
+        }
         self.apply();
     }
 }
@@ -3732,44 +3777,17 @@ impl Browser {
 }
 ```
 
-### The drop card
+### A drag over the launcher
 
-The launcher's drop card (W4) reads "Drop a file here to open it". A file
-dropped anywhere on the launcher is taken as any drop there is (above);
-the card shows that a drop would be taken, and a click on it opens the
-system's file picker. The launcher's page never sees the drag (D118), so
-it is told: a drag the launcher would take coming over it, and leaving
-it or dropped (`ViewEvent::DragOver`, from `wrapper::Takes::over`), sets
-the card's outline (`window.mako.dragging`), logged as `launcher-drag`
-with the page and whether the drag is over it. Such a drag is any the
-launcher takes, a link's or text's too: GTK says what a drag offers as it
-moves, not whether it is a file.
-
-A click on the card opens the picker over the browser's window
-(`wrapper::Container::choose_file`). The file picked is that launcher's
-as a file dropped on it from outside is: its `file:` address is sent as
-`ViewEvent::Dropped` with the launcher's view key, not from a page, so
-it opens in the launcher's place, checked as typed (`dropped`, D143), and
-as a local file page reads its own folder and below (D88). Keyed to the
-view, an answer that comes after that launcher was replaced (the user
-typed an address while the picker was up) is dropped by `is_current`,
-as a late drop would be. A cancel does nothing. Files come in by upload
-(D226): the file opens where a dropped file does, a Markdown file in the
-Markdown viewer ("A Markdown page"), and a CSV, TSV, Parquet or Arrow
-file in the grid ("A table"). The Table card (W6), beside it, opens the same picker titled Open Table,
-showing only the files that open in the grid (CSV, TSV, Parquet and
-Arrow IPC, and `.json`: `grid::TABLE_CARD`); the file picked comes the
-same way, as a drop, and opens in the grid ("A table"), a JSON file by
-the reader's guess: in the grid if it is a list of records or an object
-holding one, as text otherwise (the Human, 2026-12-19). The card's
-words name CSV, TSV, Parquet and Arrow only, as JSON opens in the grid
-only when it holds a list. In a test-hooks build, `MAKO_TEST_FILE_CHOICE` names,
-as a JSON list, the files the picker answers in turn (an empty one for a
-cancel), as if picked, sent through the event loop as the real picker's
-answer is, and logged as `file-chooser` with the state `hook` and the
-extensions the picker would show (`only`, empty for any); once they
-run out, the real picker shows, as the folder chooser's hook does
-("The settings").
+A file dropped anywhere on the launcher is taken as any drop there is
+(above), and the whole page is outlined while a drag it would take is
+over it. The launcher's page never sees the drag (D118), so it is told:
+a drag the launcher would take coming over it, and leaving it or dropped
+(`ViewEvent::DragOver`, from `wrapper::Takes::over`), sets the page's
+outline (`window.mako.dragging`), logged as `launcher-drag` with the
+page and whether the drag is over it. Such a drag is any the launcher takes, a
+link's or text's too: GTK says what a drag offers as it moves, not
+whether it is a file.
 
 ```rust
 impl Browser {
@@ -3778,22 +3796,70 @@ impl Browser {
         testlog::event!("launcher-drag", { "entry": id, "over": on });
         let _ = l.view.evaluate_script(&format!("window.mako && window.mako.dragging({on});"));
     }
+}
+```
 
-    fn pick_file(&self, id: &str, title: &str, only: &[&str]) {
-        let Some(Running::Launcher(l)) = self.running.get(id) else { return };
-        let to = wrapper::ViewSender::new(id, l.gen, self.proxy.clone());
+### Open File…
+
+File › Open File… (D290; ⌘O, Ctrl+O) opens the system's file picker over
+the browser's window (`wrapper::Container::choose_file`), any file. The
+file picked opens as its `file:` address dropped on the bar does
+(`AppEvent::FileChosen`, `file_chosen`: `navigate_user`, as dropped):
+in the active viewer's place, as a typed address does (D42; over the
+empty view, a new lane), with the same checks, as a local file page
+reading its own folder and below (D88), and asking first if that page
+has unsaved edits (D247). So it opens where a dropped file does: a
+Markdown file in the Markdown viewer ("A Markdown page"), a CSV, TSV,
+Parquet or Arrow file in the grid and a JSON file by the reader's guess
+("A table"), anything else as WebKit shows it. The answer is for the
+viewer Open File… was chosen over (`at`, a `ui::Asker`: the active page's
+id, none for the empty view, and its view's generation, which changes
+when the page is replaced in its place, a new document made there or
+another kind opened): if another is active when it comes (on the Mac
+the menu bar still acts while the panel's sheet is up), it is dropped
+(`ui::answer_goes`), logged as `file-chosen` with `dropped`, and a notice
+says the file wasn't opened and why (`ui::NoticeKind::FileNotOpened`).
+A cancel does nothing. In a page's full screen Open File… does nothing,
+on the Mac too, where the page has a window of its own and the other
+commands act: it would replace the page under its full screen (`act`). In a
+test-hooks build, `MAKO_TEST_FILE_CHOICE` names, as a JSON list, the
+files the picker answers in turn (an empty one for a cancel), as if
+picked, sent through the event loop as the real picker's answer is, and
+logged as `file-chooser` with the state `hook`; once they run out, the
+real picker shows, as the folder chooser's hook does ("The settings").
+
+```rust
+impl Browser {
+    fn asker(&self) -> ui::Asker {
+        let page = self.focused();
+        let gen = self.running.get(page.as_deref().unwrap_or(EMPTY)).map(Running::gen);
+        ui::Asker { page, gen }
+    }
+
+    fn open_file(&self) {
+        let (proxy, at) = (self.proxy.clone(), self.asker());
         let send = move |file: Option<PathBuf>| {
             if let Some(url) = file.and_then(|f| url::Url::from_file_path(f).ok()) {
-                to.send(ViewEvent::Dropped { items: vec![url.to_string()], from_view: false });
+                let _ = proxy.send_event(AppEvent::FileChosen { url: url.to_string(), at: at.clone() });
             }
         };
         #[cfg(feature = "test-hooks")]
         if let Some(answer) = test_file_choice() {
-            testlog::event!("file-chooser", { "state": "hook", "path": answer.as_ref().map(|p| p.display().to_string()), "only": only });
+            testlog::event!("file-chooser", { "state": "hook", "path": answer.as_ref().map(|p| p.display().to_string()) });
             send(answer);
             return;
         }
-        self.container.choose_file(title, only, send);
+        self.container.choose_file("Open File", send);
+    }
+
+    fn file_chosen(&mut self, url: &str, at: ui::Asker) {
+        let goes = ui::answer_goes(&at, &self.asker());
+        testlog::event!("file-chosen", { "url": url, "entry": at.page, "dropped": !goes });
+        if goes {
+            self.navigate_user(url, false, false, None);
+        } else {
+            self.notify(ui::NoticeKind::FileNotOpened(ui::untitled_title(url)));
+        }
     }
 }
 ```
@@ -4502,18 +4568,31 @@ Close row never comes from Settings, so it still closes a lane.
 - **Clear Browsing Data…** and **Keyboard Shortcuts**, menu items with
   no key (D180), open their panels over the page (`open_popup`, under
   "The popup").
-- The Develop menu's (D289) **Show Web Inspector**, **Show JavaScript
-  Console** and **Show Page Source** act on the active web page (`inspect`
-  and `ask_source`, under "The Develop menu").
+- **Open Terminal** (D289) adds a lane holding a terminal, first in the
+  list and selected, as New adds a launcher's
+  (`ui::Navigator::new_terminal`); `apply` builds its view and starts
+  its shell as for any terminal ("A terminal": the Shell setting, the
+  font and size), and saves. It is a Develop command: with Show Develop
+  menu off it does nothing, and the terminals open or saved stay as
+  they are. Its key reaches it from a page and the launcher; from inside
+  a terminal on Linux the key is the shell's, as every key is there
+  (D166; the ☰ menu still has it), while on the Mac ⌥⌘T, a ⌘ key, goes to
+  the menus first and works from a terminal too.
+- **New Document** (D290) makes a new, empty Markdown document in Edit,
+  in the launcher's place when a launcher is the active viewer (the
+  empty view's too), else in a new lane, first and selected
+  (`new_document`, under "A new document"). **Open File…** (D290) opens
+  the system's file picker, whose file opens in the active viewer's
+  place as a typed address does (`open_file`, under "Open File…").
+- The rest of the Develop menu (D289): **Show Web Inspector**, **Show
+  JavaScript Console** and **Show Page Source** act on the active web
+  page (`inspect` and `ask_source`, under "The Develop menu").
   **Empty Caches** and **Disable Caches** act on every store
   (`empty_caches`, `disable_caches`, there too), but Disable Caches on
-  the Mac, where it isn't built (`wrapper::CAN_DISABLE_CACHES`); the
-  **User Agent**'s seven set the active web page's (`choose_agent`).
-- **New Document** and **Open File…** (D290), and the Develop menu's
-  **Open Terminal**, aren't built yet, nor Disable Caches on the Mac:
-  each reaches a stub that logs a `stub` event naming the command and
-  does nothing (`open_terminal_stub`; `caches_stub`; `new_document_stub`
-  and `open_file_stub`). A Develop
+  the Mac, where it isn't built (`wrapper::CAN_DISABLE_CACHES`): it
+  reaches a stub that logs a `stub` event naming the command and does
+  nothing (`caches_stub`). The **User Agent**'s seven set the active web
+  page's (`choose_agent`). A Develop
   command acts only while its item is in the menus and applies
   (`ui::Ui::menu_applies`): never while Show Develop menu is off, and the
   inspector items only on a web page, so their keys do nothing
@@ -4526,7 +4605,9 @@ While a page is full screen in the main window (Linux, D20), the
 commands that would change what is shown (New, Reopen, Open address, the
 pane and its tabs, the downloads, Home, Next and Previous, Settings…, and the two panels) do nothing: the page has
 the whole window. So do New Document, Open File… and every Develop
-command, outside D166's list of those that act in full screen. Close row ends full screen with the page, Reload,
+command, outside D166's list of those that act in full screen. On the Mac, where the full-screen page has a window of its own and the
+other commands act, Open File… does nothing over it either: its file
+would replace the page under its full screen. Close row ends full screen with the page, Reload,
 Stop, Back and Forward act on it, and Quit quits, as in a browser.
 
 ```rust
@@ -4626,38 +4707,38 @@ impl Browser {
             C::Quit => {
                 self.close_window();
             }
-            C::OpenTerminal => self.open_terminal_stub(),
+            C::OpenTerminal => {
+                self.ui.rows.new_terminal();
+                self.apply();
+            }
             C::ShowWebInspector | C::ShowJavaScriptConsole => self.inspect(command == C::ShowJavaScriptConsole),
             C::ShowPageSource => self.ask_source(),
             C::EmptyCaches => self.empty_caches(),
             C::DisableCaches if wrapper::CAN_DISABLE_CACHES => self.disable_caches(!self.ui.caches_off),
             C::DisableCaches => self.caches_stub(command),
             C::UserAgent(agent) => self.choose_agent(agent),
-            C::NewDocument => self.new_document_stub(),
-            C::OpenFile => self.open_file_stub(),
+            C::NewDocument => {
+                let launcher = match self.focused() {
+                    Some(id) => self.ui.rows.page(&id).filter(|p| p.is_launcher()).map(|_| id),
+                    None => Some(EMPTY.to_string()),
+                };
+                self.new_document(launcher.as_deref());
+            }
+            C::OpenFile if self.full_screen.is_some() && self.full_screen == self.focused() => {
+                testlog::event!("command-inert", { "command": command.name(), "full_screen": true });
+            }
+            C::OpenFile => self.open_file(),
         }
     }
 
-    // The commands not yet built: each logs and does nothing.
-    fn open_terminal_stub(&self) {
-        testlog::event!("stub", { "command": ui::Command::OpenTerminal.name() });
-    }
-
-    // A marked item (Disable Caches, the User Agent's) toggles its own
+    // The one command not built (Disable Caches on the Mac) logs and does
+    // nothing. A marked item (Disable Caches, the User Agent's) toggles its own
     // check as it is chosen on the Mac (muda's check item): the menus are
     // told their state again, so each mark is the state's. Disable Caches
     // is a stub on the Mac only (`wrapper::CAN_DISABLE_CACHES`).
     fn caches_stub(&self, command: ui::Command) {
         testlog::event!("stub", { "command": command.name() });
         self.show_menus();
-    }
-
-    fn new_document_stub(&self) {
-        testlog::event!("stub", { "command": ui::Command::NewDocument.name() });
-    }
-
-    fn open_file_stub(&self) {
-        testlog::event!("stub", { "command": ui::Command::OpenFile.name() });
     }
 
     fn show_tab(&mut self, tab: ui::Tab) {
@@ -5766,9 +5847,6 @@ impl Browser {
         if (&self.ui.settings.terminal_font, self.ui.settings.terminal_font_size) != (&was.terminal_font, was.terminal_font_size) {
             self.tell_terminal_font(None);
         }
-        if self.ui.settings.shell != was.shell {
-            self.push_launchers();
-        }
         if self.ui.settings.develop != was.develop {
             self.set_develop(self.ui.settings.develop);
         }
@@ -6460,11 +6538,11 @@ long as the page lives (`Maker::store_for`); so an image from the web is
 judged as a web page's would be. Then the page is loaded, on the view's
 own scheme (`Reach::page`).
 
-The five ways a `.md` file comes all end here: a drop on the launcher,
-or a file picked from its drop card (`dropped`, which puts the address
-in the launcher's page and lets `apply` open it), an address typed
-(`navigate_user`, which gives the page a new view rather than loading
-the file in a web page's), a link followed, from a local web page
+The five ways a `.md` file comes all end here: a drop on the launcher
+(`dropped`, which puts the address in the launcher's page and lets
+`apply` open it), an address typed, dropped on the bar or picked by Open
+File… (`navigate_user`, which gives the page a new view rather than
+loading the file in a web page's), a link followed, from a local web page
 (`wrapper::build_content_view`'s `judge`) or from another Markdown page
 (`wrapper::build_markdown_view`), both sent as `ViewEvent::OpenMarkdown`
 (`open_markdown_here`, below), and a link from either opened behind,
@@ -7873,11 +7951,10 @@ file that opens as text. A table the user asked for is opened as asked
 (`Json::Table`), and a key chosen as that key (`Json::Key`).
 
 Every way a table file comes ends here, in `open`, as a Markdown file's
-does: typed, or dropped on the address field (`navigate_user`, which
-gives the page a new view rather than loading the file in a web page's);
-dropped on the launcher, or picked from its drop card or its Table card
-(`dropped`, which puts the address in the launcher's page and lets
-`apply` open it); and a link followed from a local web page, judged by
+does: typed, dropped on the address field or picked by Open File…
+(`navigate_user`, which gives the page a new view rather than loading
+the file in a web page's); dropped on the launcher (`dropped`, which
+puts the address in the launcher's page and lets `apply` open it); and a link followed from a local web page, judged by
 the rule for its links as one to a `.md` is (`wrapper::build_content_view`'s
 `judge`), or from a Markdown page, wherever the table is
 (`markdown::Reach::link`; D232 as extended, the Human, 2026-12-04), each
@@ -8289,31 +8366,27 @@ a web page: it loads only its bundled page, and nothing from the network.
 There is no address field in it, since the bar's takes the address (see
 `Running::focus`), as Safari's Start Page leaves it to the bar.
 
-Its page (`assets/launcher/launcher.html`) is laid out as JupyterLab's
-launcher is: under a heading for each kind of thing, a grid of cards, one
-click each. **Start** holds the things it makes: Terminal, naming the
-shell and the folder it starts in ("zsh in ~"); New Markdown, which opens
-the editor on a new, empty document ("A new document", W5); and the drop
-card, which opens a file dropped or picked ("The drop card", W4); a kind added later is a card
-there, and none is shown before it is built. **Favorites** holds every favorite (M6 T16), a page or a lane, each a card
+Its page (`assets/launcher/launcher.html`) is the start page (D290), as
+Safari's Start Page and Chrome's New Tab page are: a search box, then
+**Favorites**, and nothing else. The box is not a text field: a press on
+it (or Enter or Space on it) gives the bar's address field the keyboard
+("The launcher's messages"), so it searches with the field's engine and
+its suggestions, and while the field has the keyboard the box shows a
+caret and a focused outline, as if typed into. **Favorites** holds every favorite (M6 T16), a page or a lane, each a card
 with a small control to remove it. A page opens in the launcher's place;
 a lane card opens a new lane. A favorite is shown by its title over its
 site; one with no title by its address (its path over its host, a file's
 name over its folder), so no two untitled ones look alike. With no favorite
 and no section, a dashed outline says how one is added. An empty section
-is still a section, and the outline stays hidden while one is drawn. Every card's face is a small picture of what it opens: Terminal's is
-a terminal, in the terminal's own colours, font and cursor; New
-Markdown's a page holding a heading's and three lines' grey bars; a favorite's is
-a page under a strip standing for the bar, with its site's initial
-(Mako fetches no site icons, D170, so an initial is what every favorite
-can show). Why this layout: the launcher is where
-anything starts, so the things to start come first and look like what they
-start, and a card's place doesn't depend on which kinds exist or how many
-favorites there are. The cards fill as many columns as the lane has room
+is still a section, and the outline stays hidden while one is drawn. A
+favorite's face is a page under a strip standing for the bar, with its
+site's initial (Mako fetches no site icons, D170, so an initial is what
+every favorite can show). The cards fill as many columns as the lane has room
 for, from a 600 px window with the rows pane open (one column) to a
-3440 px screen (eight), in a column no wider than 1180 px; every card and remove control is a button, reached
-by Tab in the order seen and pressed by Enter. Greys only, and no
-favorite's order changes here (no dragging).
+3440 px screen (eight), in a column no wider than 1180 px; the box and
+every card and remove control is a button, reached by Tab in the order
+seen and pressed by Enter. Greys only, and no favorite's order changes
+here (no dragging).
 
 The empty view, with no row selected, shows the launcher too: at every
 launch, and whenever nothing is left to show (D54 as the Human ruled it
@@ -8324,10 +8397,9 @@ view's error page is keyed), so no row is made for it and none piles up
 from launch to launch. It is placed in the content area while nothing is
 shown (`place_pages`) and gives the keyboard to the bar as a launcher's
 page does (`arrange_for`), and it goes once a row is selected (`apply`).
-What is chosen in it makes a row, since there is none to change: its
-Terminal a new row as New and then Terminal would (`handle_launcher`),
-and a favorite opened or addresses dropped on it a new row as New and
-then that drop would (`dropped`); an address refused there shows the
+What is chosen in it makes a row, since there is none to change: a
+favorite opened or addresses dropped on it a new row as New and then
+that drop would (`dropped`); an address refused there shows the
 empty view's error page, and no row is made. Both leave the empty view,
 so the new row is selected and its pages load, as when the user chooses
 a row in the pane.
@@ -8437,8 +8509,7 @@ to a program this account can run (`viewer::runnable_shell`), and why
 not when it isn't, in words that follow the path in a sentence. A new
 terminal runs that program when no test shell is named
 (`open_terminal`), and otherwise the account's shell, with the reason
-in its notice; the launcher's Terminal card names the same
-(`push_launcher`); and the Settings window sets a Shell only by it,
+in its notice; and the Settings window sets a Shell only by it,
 saying why not beside the field.
 
 ```rust
@@ -9809,6 +9880,7 @@ impl Browser {
         let state = self.ui.bar(page.unwrap_or_default(), self.maker.trusted.get(), forced || !notice.is_empty());
         self.show_menus();
         self.push_notices();
+        self.update_field();
         let Some(state) = state else { return };
         let seq = self.bar_number();
         let json = serde_json::to_string(&state).expect("the bar's state serializes");
@@ -10017,36 +10089,17 @@ impl Browser {
 }
 ```
 
-`push_launcher` sends one launcher its state (`ui::Ui::launcher`), which
-its page shows (`window.mako.update`, in
+`push_launcher` sends one launcher its state (`ui::Ui::launcher`, the
+favorites), which its page shows (`window.mako.update`, in
 `assets/launcher/launcher.html`), and logs it (`launcher-state`, with the
-page's id, the list, the shell and the folder). The shell and the folder
-are the ones a terminal made now would have: the test hooks' shell where
-one is named (`test_shell`, its program), otherwise the Shell setting's
-program when it is set and runnable (`settings_shell`), otherwise the
-account's shell (`viewer::default_shell`); and the folder it starts in
-(`viewer::start_folder`, shown as the bar shows it). A change of the
-Shell setting sends every launcher running its state again
-(`push_launchers`, in `change_settings`), so the card follows it without
-the launcher being opened again. The card is worked out when a
-launcher's state is sent: a Shell that becomes runnable, or stops being
-so, without the setting changing shows on the next send (a launcher
-opened, the favorites changed, the setting set again), while a new
-terminal checks it as it starts. It is strings only, so it always
-serializes.
+page's id and the list).
 
 ```rust
 impl Browser {
     fn push_launcher(&self, id: &str) {
         let Some(Running::Launcher(l)) = self.running.get(id) else { return };
-        let program = test_shell()
-            .and_then(|p| p.split(' ').next().map(str::to_string))
-            .unwrap_or_else(|| settings_shell(&self.ui.settings.shell).ok().flatten().unwrap_or_else(viewer::default_shell));
-        let folder = viewer::start_folder().map(|f| ui::folder_shown(&f, dirs::home_dir().as_deref())).unwrap_or_default();
-        let state = self.ui.launcher(&ui::shell_shown(&program), &folder);
-        testlog::event!("launcher-state", {
-            "entry": id, "favorites": state.favorites, "shell": state.shell, "folder": state.folder
-        });
+        let state = self.ui.launcher();
+        testlog::event!("launcher-state", { "entry": id, "favorites": state.favorites });
         let json = serde_json::to_string(&state).expect("the launcher's state serializes");
         let _ = l.view.evaluate_script(&format!("window.mako && window.mako.update({json});"));
     }

@@ -1990,21 +1990,18 @@ impl ViewWindow {
 
 ## The file picker
 
-The launcher's drop card (W4) opens GTK's own file chooser
-(`GtkFileChooserDialog`, opening one file), over the browser's window and
-modal to it, as a GTK app asks for a file to open. As the folder chooser
-above, it is shown, not run, so the browser's events go on being handled
-while it is up. It shows local files only (GTK's default, `local-only`),
-so a file chosen always has a path. Its answer comes through its
-`response` signal: the file's path for Open, none for Cancel, Escape or
-the window closed; it is destroyed then, and the answer handed on
-(`done`). One at a time: a second click while one is up does nothing
-(`PICKING`), and logs that it was skipped. Given extensions (`only`, the
-Table card's, W6), it shows only files named with one of them, in any
-case (`only_these`: `Data.Csv` as well as `data.csv` and `DATA.CSV`);
-given none, any file. The test log has
-`file-chooser` as it shows (`open`, with `only`), and as it is answered (`closed`,
-with the file's path, or none).
+Open File… (D290) opens GTK's own file chooser
+(`GtkFileChooserDialog`, opening one file, any file), over the browser's
+window and modal to it, as a GTK app asks for a file to open. As the
+folder chooser above, it is shown, not run, so the browser's events go
+on being handled while it is up. It shows local files only (GTK's
+default, `local-only`), so a file chosen always has a path. Its answer
+comes through its `response` signal: the file's path for Open, none for
+Cancel, Escape or the window closed; it is destroyed then, and the
+answer handed on (`done`). One at a time: a second Open File… while one
+is up does nothing (`PICKING`), and logs that it was skipped. The test
+log has `file-chooser` as it shows (`open`), and as it is answered
+(`closed`, with the file's path, or none).
 
 ```rust
 thread_local! {
@@ -2012,7 +2009,7 @@ thread_local! {
 }
 
 impl Container {
-    pub fn choose_file(&self, title: &str, only: &[&str], done: impl Fn(Option<PathBuf>) + 'static) {
+    pub fn choose_file(&self, title: &str, done: impl Fn(Option<PathBuf>) + 'static) {
         if PICKING.with(Cell::get) {
             crate::testlog::event!("file-chooser", { "state": "skipped" });
             return;
@@ -2026,9 +2023,6 @@ impl Container {
         );
         dialog.set_modal(true);
         dialog.set_select_multiple(false);
-        if !only.is_empty() {
-            dialog.set_filter(&only_these(only));
-        }
         dialog.connect_response(move |d, response| {
             let file = if response == gtk::ResponseType::Accept { d.filename() } else { None };
             let path = file.as_ref().map(|p| p.display().to_string());
@@ -2040,35 +2034,8 @@ impl Container {
         });
         PICKING.with(|c| c.set(true));
         dialog.show();
-        crate::testlog::event!("file-chooser", { "state": "open", "only": only });
+        crate::testlog::event!("file-chooser", { "state": "open" });
     }
-}
-```
-
-`only_these` is the picker's filter for `only`: a GTK pattern is matched
-with case (GTK 3's `add_pattern`; `add_suffix`, which isn't, is GTK 4's),
-so each extension's letters are written as a class of both cases
-(`any_case`: `csv` is `*.[cC][sS][vV]`).
-
-```rust
-fn only_these(only: &[&str]) -> gtk::FileFilter {
-    let filter = gtk::FileFilter::new();
-    for ext in only {
-        filter.add_pattern(&format!("*.{}", any_case(ext)));
-    }
-    filter
-}
-
-fn any_case(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            if c.is_ascii_alphabetic() {
-                format!("[{}{}]", c.to_ascii_lowercase(), c.to_ascii_uppercase())
-            } else {
-                c.to_string()
-            }
-        })
-        .collect()
 }
 ```
 
