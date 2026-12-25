@@ -442,6 +442,7 @@ struct Browser {
     closing: Closing,
     new_documents: std::collections::HashSet<String>,
     field_focused: bool,
+    field_shown: Option<String>,
     full_screen: Option<String>,
     may_full_screen: Rc<RefCell<Option<String>>>,
     full_screen_asked: HashMap<String, KeyboardWas>,
@@ -1045,6 +1046,7 @@ impl Browser {
             closing: Closing::default(),
             new_documents: std::collections::HashSet::new(),
             field_focused: false,
+            field_shown: None,
             full_screen: None,
             may_full_screen: Rc::default(),
             full_screen_asked: HashMap::new(),
@@ -1611,6 +1613,8 @@ impl Browser {
             ChromeMessage::Ready {} => {
                 #[cfg(feature = "test-hooks")]
                 ready_once(&mut self.bar_ready, &self.bar);
+                self.field_focused = false;
+                self.update_field();
                 self.ui.forget_bar();
                 self.arrange();
                 let unopened: Vec<String> = self.ui.rows.shown().into_iter().filter(|id| self.viewless(id)).collect();
@@ -3488,7 +3492,15 @@ suggestions kept on the machine until Return (D216). The field says
 when it gains or loses the keyboard (`ChromeMessage::FieldFocus`), and
 every launcher running is told (`window.mako.field`, `tell_field`,
 logged as `launcher-field`), so the box shows a caret and a focused
-outline while what is typed goes to the field. When the page is ready it is sent the favorites
+outline while what is typed goes to the field: only the box of the
+launcher that is the active viewer (the empty view's when nothing is
+selected; `field_launcher`), so a launcher beside the active page in a
+lane shows none. Which launcher shows it (`field_shown`) is worked out
+again whenever the field's focus changes and whenever the bar is told
+its state (`push_bar_as`), which every change of the active viewer does;
+a launcher is told only when its own look changes, and a launcher
+starting is told its look as it is ready. The bar's page starting again
+(its `ready`) has no focused field, so the box's look goes with it. When the page is ready it is sent the favorites
 (`push_launcher`) and whether the field has the keyboard, and its favorites' two controls (M6 T16) act only on
 a favorite in the list (`ui::Ui::favorite_asked`): opening a page opens
 it in the launcher's place as one address dropped there is (`dropped`,
@@ -3513,7 +3525,7 @@ impl Browser {
                 testlog::event!("launcher-ready", { "entry": id });
                 self.read_background(id);
                 self.push_launcher(id);
-                self.tell_field(Some(id));
+                self.tell_field(id, self.field_launcher().as_deref() == Some(id));
             }
             LauncherMessage::Search {} => {
                 testlog::event!("launcher-message", { "entry": id, "message": "Search" });
@@ -3543,19 +3555,35 @@ impl Browser {
 
     fn field_focus(&mut self, focused: bool) {
         self.field_focused = focused;
-        self.tell_field(None);
+        self.update_field();
     }
 
-    fn tell_field(&self, id: Option<&str>) {
-        let on = self.field_focused;
-        for (page, running) in &self.running {
-            if let Running::Launcher(l) = running {
-                if id.is_none_or(|id| id == page) {
-                    testlog::event!("launcher-field", { "entry": page, "focused": on });
-                    let _ = l.view.evaluate_script(&format!("window.mako && window.mako.field && window.mako.field({on});"));
-                }
-            }
+    // The launcher whose box shows the field focused: the active viewer's,
+    // the empty view's when nothing is selected, and only while the
+    // field has the keyboard.
+    fn field_launcher(&self) -> Option<String> {
+        let active = self.focused().unwrap_or_default();
+        (self.field_focused && matches!(self.running.get(&active), Some(Running::Launcher(_)))).then_some(active)
+    }
+
+    fn update_field(&mut self) {
+        let want = self.field_launcher();
+        if want == self.field_shown {
+            return;
         }
+        if let Some(was) = self.field_shown.take() {
+            self.tell_field(&was, false);
+        }
+        if let Some(now) = &want {
+            self.tell_field(now, true);
+        }
+        self.field_shown = want;
+    }
+
+    fn tell_field(&self, id: &str, on: bool) {
+        let Some(Running::Launcher(l)) = self.running.get(id) else { return };
+        testlog::event!("launcher-field", { "entry": id, "focused": on });
+        let _ = l.view.evaluate_script(&format!("window.mako && window.mako.field && window.mako.field({on});"));
     }
 }
 ```
@@ -3566,7 +3594,9 @@ File › New Document (D290) opens the editor on a new, empty document,
 in Edit. Over a launcher (`from`, the active viewer when it is one, or
 the empty view's) it is made in the launcher's place: the launcher's
 page becomes it, keeping its id and its row, and on the empty view's
-launcher a new launcher row is made for it first. Over any other page it
+launcher a new launcher row is made for it first; an error page shown in
+the launcher's place (an address refused there) goes with it, as when a
+typed address takes the place (`clear_refusal`). Over any other page it
 is made in a new lane, first and selected, as New's lane is (a new
 launcher row, made the document at once), and the page stays. Its page is a
 web page whose address is the next new document's
@@ -3619,6 +3649,7 @@ impl Browser {
         self.ui.rows.set_title(&page, "Untitled");
         self.modes.insert(page, (url, ui::Mode::Edit));
         if let Some(id) = from {
+            self.clear_refusal(id);
             self.stop(id);
         }
         self.apply();
@@ -3751,10 +3782,16 @@ has unsaved edits (D247). So it opens where a dropped file does: a
 Markdown file in the Markdown viewer ("A Markdown page"), a CSV, TSV,
 Parquet or Arrow file in the grid and a JSON file by the reader's guess
 ("A table"), anything else as WebKit shows it. The answer is for the
-active viewer Open File… was chosen over (`at`, none for the empty
-view): if another is active when it comes (on the Mac the menu bar
-still acts while the panel's sheet is up), it is dropped, logged as
-`file-chosen` with `dropped`. A cancel does nothing. In a
+viewer Open File… was chosen over (`at`, a `ui::Asker`: the active page's
+id, none for the empty view, and its view's generation, which changes
+when the page is replaced in its place, a new document made there or
+another kind opened): if another is active when it comes (on the Mac
+the menu bar still acts while the panel's sheet is up), it is dropped
+(`ui::answer_goes`), logged as `file-chosen` with `dropped`, and a notice
+says the file wasn't opened and why (`ui::NoticeKind::FileNotOpened`).
+A cancel does nothing. In a page's full screen Open File… does nothing,
+on the Mac too, where the page has a window of its own and the other
+commands act: it would replace the page under its full screen (`act`). In a
 test-hooks build, `MAKO_TEST_FILE_CHOICE` names, as a JSON list, the
 files the picker answers in turn (an empty one for a cancel), as if
 picked, sent through the event loop as the real picker's answer is, and
@@ -3763,8 +3800,14 @@ real picker shows, as the folder chooser's hook does ("The settings").
 
 ```rust
 impl Browser {
+    fn asker(&self) -> ui::Asker {
+        let page = self.focused();
+        let gen = self.running.get(page.as_deref().unwrap_or(EMPTY)).map(Running::gen);
+        ui::Asker { page, gen }
+    }
+
     fn open_file(&self) {
-        let (proxy, at) = (self.proxy.clone(), self.focused());
+        let (proxy, at) = (self.proxy.clone(), self.asker());
         let send = move |file: Option<PathBuf>| {
             if let Some(url) = file.and_then(|f| url::Url::from_file_path(f).ok()) {
                 let _ = proxy.send_event(AppEvent::FileChosen { url: url.to_string(), at: at.clone() });
@@ -3779,11 +3822,13 @@ impl Browser {
         self.container.choose_file("Open File", send);
     }
 
-    fn file_chosen(&mut self, url: &str, at: Option<String>) {
-        let dropped = self.focused() != at;
-        testlog::event!("file-chosen", { "url": url, "entry": at, "dropped": dropped });
-        if !dropped {
+    fn file_chosen(&mut self, url: &str, at: ui::Asker) {
+        let goes = ui::answer_goes(&at, &self.asker());
+        testlog::event!("file-chosen", { "url": url, "entry": at.page, "dropped": !goes });
+        if goes {
             self.navigate_user(url, false, false, None);
+        } else {
+            self.notify(ui::NoticeKind::FileNotOpened(ui::untitled_title(url)));
         }
     }
 }
@@ -4527,7 +4572,9 @@ While a page is full screen in the main window (Linux, D20), the
 commands that would change what is shown (New, Reopen, Open address, the
 pane and its tabs, the downloads, Home, Next and Previous, Settings…, and the two panels) do nothing: the page has
 the whole window. So do New Document, Open File… and every Develop
-command, outside D166's list of those that act in full screen. Close row ends full screen with the page, Reload,
+command, outside D166's list of those that act in full screen. On the Mac, where the full-screen page has a window of its own and the
+other commands act, Open File… does nothing over it either: its file
+would replace the page under its full screen. Close row ends full screen with the page, Reload,
 Stop, Back and Forward act on it, and Quit quits, as in a browser.
 
 ```rust
@@ -4637,6 +4684,9 @@ impl Browser {
                     None => Some(EMPTY.to_string()),
                 };
                 self.new_document(launcher.as_deref());
+            }
+            C::OpenFile if self.full_screen.is_some() && self.full_screen == self.focused() => {
+                testlog::event!("command-inert", { "command": command.name(), "full_screen": true });
             }
             C::OpenFile => self.open_file(),
         }
@@ -9523,6 +9573,7 @@ impl Browser {
         let state = self.ui.bar(page.unwrap_or_default(), self.maker.trusted.get(), forced || !notice.is_empty());
         self.show_menus();
         self.push_notices();
+        self.update_field();
         let Some(state) = state else { return };
         let seq = self.bar_number();
         let json = serde_json::to_string(&state).expect("the bar's state serializes");

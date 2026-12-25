@@ -5405,6 +5405,28 @@ fn a_preview_names_a_drop_or_nothing() {
 }
 ```
 
+### Which viewer an answer is for
+
+A late answer (Open File…'s picker) goes only to the viewer that asked:
+the same page in the same view. This fails if a page replaced in its
+place while the picker was up (a new document made there: the same id,
+a new view) gets the file, or another page, or a lane made from the
+empty view, or the empty view after a page was selected.
+
+```rust
+#[test]
+fn a_late_answer_goes_only_to_the_viewer_that_asked() {
+    let at = |page: Option<&str>, gen: Option<u64>| Asker { page: page.map(str::to_string), gen };
+    assert!(answer_goes(&at(Some("e3"), Some(7)), &at(Some("e3"), Some(7))), "the same page in the same view");
+    assert!(answer_goes(&at(None, Some(2)), &at(None, Some(2))), "the empty view, unchanged");
+    assert!(!answer_goes(&at(Some("e3"), Some(7)), &at(Some("e3"), Some(8))), "replaced in its place");
+    assert!(!answer_goes(&at(Some("e3"), Some(7)), &at(Some("e5"), Some(7))), "another page");
+    assert!(!answer_goes(&at(None, Some(2)), &at(Some("e1"), Some(3))), "a lane made from the empty view");
+    assert!(!answer_goes(&at(Some("e1"), Some(3)), &at(None, Some(2))), "nothing selected now");
+    assert!(!answer_goes(&at(Some("e3"), Some(7)), &at(Some("e3"), None)), "its view gone");
+}
+```
+
 ### The launcher's messages
 
 The start page (D290) may say it is `ready`, or that its search box was
@@ -7029,6 +7051,7 @@ fn a_notices_settings_names_the_tab_its_setting_is_on() {
         NoticeKind::TableNotFiltered("t".into()),
         NoticeKind::DownloadNotAllowed("Downloads".into()),
         NoticeKind::DownloadUnanswered("Downloads".into()),
+        NoticeKind::FileNotOpened("a.md".into()),
     ];
     let which = |k: &NoticeKind| match k {
         NoticeKind::TrustAtLaunch => 0,
@@ -7045,8 +7068,9 @@ fn a_notices_settings_names_the_tab_its_setting_is_on() {
         NoticeKind::TableNotFiltered(_) => 11,
         NoticeKind::DownloadNotAllowed(_) => 12,
         NoticeKind::DownloadUnanswered(_) => 13,
+        NoticeKind::FileNotOpened(_) => 14,
     };
-    assert_eq!(every.iter().map(which).collect::<Vec<_>>(), (0..14).collect::<Vec<_>>(), "one of each kind");
+    assert_eq!(every.iter().map(which).collect::<Vec<_>>(), (0..15).collect::<Vec<_>>(), "one of each kind");
     let mut checked = 0;
     for kind in every.iter().filter(|k| k.actions().contains(&NoticeAction::Settings)) {
         let want = match kind {

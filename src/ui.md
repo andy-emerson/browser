@@ -216,8 +216,8 @@ web page holds. Every field but the zoom is required in the file, and a
 key the format doesn't define makes the file damaged
 (`deny_unknown_fields`). A page at the default has no zoom, and the file
 leaves it out, so a page saved by a build before zoom was saved reads at
-the default. A page whose kind changes in its place (Home, the launcher's
-Terminal button) is made anew, with no zoom; one whose address the user
+the default. A page whose kind changes in its place (Home, a new document
+made over a launcher) is made anew, with no zoom; one whose address the user
 types keeps it, as the page it is. Whether a page was made from a link
 is not the page's: main holds it (`judged`, in `main.md`), and the file
 writes and reads it beside the page (`Marks`, under "The file").
@@ -1719,8 +1719,8 @@ impl Navigator {
 ```
 
 `home` is Home (D169): the page `id`, a web page or a terminal, becomes
-the launcher in its place, keeping its id and its row, as the launcher's
-Terminal button keeps it the other way. The launcher is left as it is, and
+the launcher in its place, keeping its id and its row, as an address
+typed over the launcher keeps it the other way. The launcher is left as it is, and
 the call reports false. It is what Home does while home is the launcher
 (`home_address`, under "Home"); an address as home is opened instead.
 
@@ -3901,6 +3901,12 @@ Today's kinds:
   gone, and System Settings is the one place sure to hold the answer;
   without it the user would know only that the download failed. Only
   macOS makes it.
+- **`FileNotOpened`**: a file picked by Open File… wasn't opened,
+  because the page it was chosen over changed while the picker was up
+  (`answer_goes`). It names the file, shown inertly as a local file's
+  pill is (`untitled_title`), and says to choose Open File again. It is
+  an event's. In practice only the Mac makes it: its open panel is a
+  sheet, and the menu bar still acts while it is up.
 
 A kind with a condition tells of a state, so one of it is open at a
 time: adding another while one is open adds nothing (`Notices::add`).
@@ -3941,6 +3947,7 @@ pub enum NoticeKind {
     TableNotFiltered(String),
     DownloadNotAllowed(String),
     DownloadUnanswered(String),
+    FileNotOpened(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -4017,6 +4024,7 @@ impl NoticeKind {
             NoticeKind::TableNotFiltered(_) => "A table couldn't be filtered",
             NoticeKind::DownloadNotAllowed(_) => "A download wasn't allowed",
             NoticeKind::DownloadUnanswered(_) => "A download ended while macOS asked",
+            NoticeKind::FileNotOpened(_) => "A file wasn't opened",
         }
     }
 
@@ -4047,6 +4055,9 @@ impl NoticeKind {
             ),
             NoticeKind::DownloadUnanswered(folder) => format!(
                 "The download ended while macOS was asking whether Mako may save to {folder}. Answer macOS's question, or allow Mako in System Settings, Privacy & Security, Files and Folders, then download again."
+            ),
+            NoticeKind::FileNotOpened(name) => format!(
+                "{name} wasn't opened: the page Open File was chosen over changed while the file was being chosen. Choose Open File again."
             ),
         }
     }
@@ -4102,7 +4113,8 @@ impl NoticeKind {
             | NoticeKind::TableNotSorted(_)
             | NoticeKind::TableNotFiltered(_)
             | NoticeKind::DownloadNotAllowed(_)
-            | NoticeKind::DownloadUnanswered(_) => SettingsTab::General,
+            | NoticeKind::DownloadUnanswered(_)
+            | NoticeKind::FileNotOpened(_) => SettingsTab::General,
         }
     }
 
@@ -4151,6 +4163,7 @@ impl NoticeKind {
             NoticeKind::TableNotFiltered(_) => "table-not-filtered",
             NoticeKind::DownloadNotAllowed(_) => "download-not-allowed",
             NoticeKind::DownloadUnanswered(_) => "download-unanswered",
+            NoticeKind::FileNotOpened(_) => "file-not-opened",
         }
     }
 }
@@ -6387,6 +6400,28 @@ pub fn untitled_title(url: &str) -> String {
         .and_then(|u| u.to_file_path().ok())
         .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
     name.map_or_else(String::new, |n| bounded_title(&crate::grid::inert(&n)))
+}
+```
+
+## Which viewer an answer is for
+
+An answer that comes later than its question (the file picker's, for
+Open File…, D290) is for the viewer that asked: `Asker` is the active
+page's id (none for the empty view) and its view's generation, which
+changes when the page is replaced in its place (a new document made
+there, another kind of file opened). `answer_goes` is the one rule: the
+answer goes only to the same page in the same view; any other is
+dropped, and main says so (`main.md`, "Open File…").
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asker {
+    pub page: Option<String>,
+    pub gen: Option<u64>,
+}
+
+pub fn answer_goes(asked: &Asker, now: &Asker) -> bool {
+    asked == now
 }
 ```
 

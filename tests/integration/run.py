@@ -1420,7 +1420,13 @@ def scenario_start_page():
     4. Return: the field's text is searched as typed in the field is, the
        search engine's address allowed for a web page in a new lane, e1.
     The only launcher message logged in the run is `search`; and the page
-    has no card (Terminal, New Markdown, Open File…, Table)."""
+    has no card (Terminal, New Markdown, Open File…, Table).
+    5. A run of its own: a web page (e1) and a launcher (New's, e3) side
+       by side in one lane. The page clicked, then Ctrl+L: the field has
+       the keyboard over the page, and the launcher beside it is not told
+       so (no launcher-field true for e3) and its box isn't outlined. The
+       launcher's half clicked: it is the active viewer, the field gets
+       the keyboard, and only then its box shows it."""
     label = "start page"
     reset_server_log()
     words = "mako start page"
@@ -1498,6 +1504,52 @@ def scenario_start_page():
     check(f"{label}: Return searches the field's text, as the address field does, in a new lane (e1)",
           bool(seen.get("search")) and seen["search"]["detail"].get("entry") == "e1" and bool(seen.get("load")),
           seen.get("search") and seen["search"]["detail"])
+
+    # 5. A launcher beside the active page.
+    data = WORK / f"start-pair-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", "http://localhost:8080/bright?n=S", "page"), None)])
+    pair = {}
+
+    def drive_pair(st):
+        wid = window_id()
+        if not (wid and bar_ready() and handled(st, "pane", {"type": "select", "row": "e2"}) and logged(loaded("e1"), "e1 to load")):
+            return
+        t = time.time()
+        if not (handled(st, "bar", {"type": "new"}) and logged(is_event("launcher-ready", entry="e3"), "New's launcher", after=t)):
+            return
+        t = time.time()
+        if not handled(st, "pane", {"type": "move-page", "page": "e3", "row": "e2", "at": 1}):
+            return
+        arr = logged(lambda e: e["event"] == "arrange" and e["detail"]["shown"] == ["e1", "e3"], "the pair arranged", after=t)
+        if not arr:
+            return
+        page, half = arranged_pages(arr["detail"])[:2]
+        t = time.time()
+        xdo("mousemove", "--window", wid, str(page[0] + page[2] // 2), str(page[1] + page[3] // 2), "click", "1")
+        if not logged(is_event("view-clicked", page="e1"), "the click on e1", after=t):
+            return
+        t = pair["t key"] = time.time()
+        xdo("key", "ctrl+l")
+        pair["field"] = logged(lambda e: e["event"] == "chrome-message" and e["detail"]["message"] == "FieldFocus { focused: true }",
+                               "the field focused over the page", after=t)
+        watch_on(time.time(), 0.5)  # the subject: the launcher beside it isn't told
+        pair["beside"], _ = box(st, "beside the page")
+        t = pair["t half"] = time.time()
+        xdo("mousemove", "--window", wid, str(half[0] + half[2] // 2), str(half[1] + half[3] - 40), "click", "1")
+        pair["told"] = logged(is_event("launcher-field", entry="e3", focused=True), "the launcher told, active", after=t)
+        pair["active"], _ = box(st, "the launcher active")
+        pair["end"] = time.time()
+
+    pev = events(steps_run(None, drive_pair, data_dir=data))
+    check(f"{label}, beside a page: control: every step was reached", pair.get("end") is not None, sorted(pair))
+    a, b = pair.get("t key"), pair.get("t half")
+    wrong = [e["detail"] for e in pev if a is not None and b is not None and a <= e["t"] < b
+             and e["event"] == "launcher-field" and e["detail"]["focused"] is True]
+    check(f"{label}, beside a page: the field focused over the active page isn't shown on the launcher beside it",
+          bool(pair.get("field")) and wrong == [] and (pair.get("beside") or {}).get("ring") == "none",
+          (wrong, (pair.get("beside") or {}).get("ring")))
+    check(f"{label}, beside a page: the launcher made active shows the field's focus",
+          bool(pair.get("told")) and (pair.get("active") or {}).get("ring") == "solid", (pair.get("active") or {}).get("ring"))
 
 
 def scenario_launcher_pair():
@@ -40902,6 +40954,10 @@ def scenario_markdown_new():
        its own text.
     7. New Document over that document: a third (mako-new:3) in a new
        lane, first and selected; the second stays in its lane.
+    8. New, a non-address typed there (its error page in the launcher's
+       place), then New Document: the fourth (mako-new:4) takes the
+       launcher's place and the error page goes, the document shown; Back
+       and Reload then leave it shown (no error page again, its view kept).
     The navigator's file then holds no new document, nor a lane made only
     of one: a new document lasts the run."""
     home = WORK / f"home-new-{time.time_ns()}"
@@ -40979,6 +41035,27 @@ def scenario_markdown_new():
         seen["third"] = third["detail"]
         seen["third arrange"] = logged(lambda e: e["event"] == "arrange" and e["detail"].get("focus") == third["detail"]["entry"],
                                        "the third shown", after=t)
+        # 8. Over an error page in a launcher's place.
+        seen["t refused"] = time.time()
+        launcher = seen["refused launcher"] = new_lane_launcher(st, "for the refusal")
+        if not launcher:
+            return
+        t = time.time()
+        if not (handled(st, "bar", {"type": "navigate", "input": TYPED_NOT_AN_ADDRESS})
+                and logged(lambda e: e["event"] == "error-page" and e["detail"]["entry"] == launcher, "the error page", after=t)):
+            return
+        t = seen["t fourth"] = new_document(st, "New Document over the error page")
+        fourth = t and logged(lambda e: e["event"] == "new-document", "a fourth new document", after=t)
+        if not fourth:
+            return
+        seen["fourth"] = fourth["detail"]
+        seen["fourth gone"] = logged(is_event("error-page-gone", entry=launcher), "the error page gone", after=t)
+        seen["fourth ready"] = logged(is_event("editor-ready", entry=launcher), "the fourth's editor ready", after=t)
+        t = seen["t back"] = time.time()
+        handled(st, "bar", {"type": "back"})
+        handled(st, "bar", {"type": "reload"})
+        watch_on(time.time(), 0.5)  # the subject: no error page comes back, the view stays
+        seen["t after"] = time.time()
         seen["end"] = time.time()
 
     log = steps_run(None, drive, data_dir=data, extra={"HOME": str(home), **SAVE_ANY})
@@ -41017,11 +41094,21 @@ def scenario_markdown_new():
           and (seen.get("second") or {}).get("entry") == seen.get("launcher"), (seen.get("second"), seen.get("launcher")))
     third, second = seen.get("third") or {}, (seen.get("second") or {}).get("entry")
     arr = (seen.get("third arrange") or {}).get("detail") or {}
-    pane = last_pane(ev, seen["t third"]) if seen.get("t third") else None
+    pane = last_pane(ev, seen["t third"], seen.get("t refused")) if seen.get("t third") else None
     rows = pane_rows(pane)
     check(f"{label}: New Document over a document makes a third (mako-new:3) in a new lane, first and selected; the second stays",
           third.get("url") == "mako-new:3" and third.get("entry") not in (None, second) and arr.get("shown") == [third.get("entry")]
           and bool(rows) and rows[0][1] == [third.get("entry")] and any(r[1] == [second] for r in rows[1:]), (third, arr, rows))
+    fourth, launcher = seen.get("fourth") or {}, seen.get("refused launcher")
+    check(f"{label}: New Document over an error page in a launcher's place takes the place, and the error page goes",
+          fourth.get("url") == "mako-new:4" and fourth.get("entry") == launcher and bool(seen.get("fourth gone"))
+          and bool(seen.get("fourth ready")), (fourth, launcher))
+    tb, ta = seen.get("t back"), seen.get("t after")
+    after = [(e["event"], e["detail"]) for e in ev if tb is not None and ta is not None and tb <= e["t"] <= ta
+             and e["event"] in ("error-page", "entry-stopped") and e["detail"].get("entry") == launcher]
+    shown = [e["detail"]["shown"] for e in ev if tb is not None and ta is not None and tb <= e["t"] <= ta and e["event"] == "arrange"]
+    check(f"{label}: ... then Back and Reload leave the document shown: no error page again, its view kept",
+          tb is not None and after == [] and all(launcher in x for x in shown), (after, shown))
     nav = read_nav(data)
     text = (data / "navigator.toml").read_text() if (data / "navigator.toml").exists() else ""
     check(f"{label}: the navigator's file holds no new document, nor a lane made only of one",

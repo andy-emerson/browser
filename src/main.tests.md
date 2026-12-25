@@ -609,11 +609,10 @@ fn a_question_judged_again_is_judged_the_same() {
 ```
 
 The Shell setting's program (`settings_shell`), which a new terminal
-runs, the launcher's Terminal card names and the Settings window sets:
-none when it is blank, the program when it is a full path this account
-can run, and why not when it isn't, the full-path check's words
-`ui::shell_setting`'s (the terminal then runs the account's shell, with
-a notice; the card names the account's shell). Fails if an unrunnable
+runs and the Settings window sets: none when it is blank, the program
+when it is a full path this account can run, and why not when it isn't,
+the full-path check's words `ui::shell_setting`'s (the terminal then
+runs the account's shell, with a notice). Fails if an unrunnable
 or relative Shell is taken, the reason isn't the check's, or a blank
 one is read as a reason.
 

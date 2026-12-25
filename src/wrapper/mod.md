@@ -417,7 +417,7 @@ pub enum AppEvent {
     Born,
     Command(ui::Command),
     FolderChosen(ui::FolderChoice),
-    FileChosen { url: String, at: Option<String> },
+    FileChosen { url: String, at: ui::Asker },
     SaveChosen { n: u64, path: Option<PathBuf> },
     Quit,
     Wake,
