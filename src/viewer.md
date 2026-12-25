@@ -1633,8 +1633,7 @@ pub fn start_folder() -> Option<std::path::PathBuf> {
 
 `default_shell` is the program the default shell is: portable-pty's own
 choice, the one `new_default_prog` runs (`$SHELL` where it can be run,
-otherwise the user's entry in the password database). The launcher names
-it on its Terminal card (`main.md`, `push_launcher`).
+otherwise the user's entry in the password database).
 
 ```rust
 pub fn default_shell() -> String {

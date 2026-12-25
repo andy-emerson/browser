@@ -2101,7 +2101,7 @@ static OVER_KEY: [u8; 1] = [0];
 `DropTarget` is that view. As a drag enters and moves it says "copy" if
 it would hand `takes` anything (`carried`), and at the drop it hands it
 over and answers whether `takes` took it. A drag it would take entering
-tells `over` so (`Takes::over`, the launcher's drop card, W4); the drag
+tells `over` so (`Takes::over`, the launcher's outline); the drag
 leaving it (`draggingExited:`), dropped (`performDragOperation:`) or
 ended (`draggingEnded:`) tells it the drag is gone. Unchecked on a Mac:
 the outline written from AppKit's documentation of these calls.

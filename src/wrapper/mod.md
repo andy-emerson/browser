@@ -263,7 +263,7 @@ Q18's refusal of a file dragged over the bar).
 `Takes` is what such a view is given: `take`, its `Drops`, and `over`,
 called with `true` when a drag it would take comes over the view and
 with `false` when that drag leaves it or is dropped, so the view can show
-that a drop would be taken (the launcher's drop card, W4) though its page
+that a drop would be taken (the launcher's outline) though its page
 never sees the drag. `over` may be called with the same value twice.
 
 ```rust
@@ -469,9 +469,7 @@ What a page's view or shell reports:
   its rows (`grid::Reply`), for its grid page.
 - `ErrorPage`: a validated message from an error page's view (D141).
 - `Dropped`: what a drag from outside dropped on a launcher (`Drops`,
-  D143), unchecked, and whether it came from one of our views (D147); or
-  the file the user picked from its drop card (W4), as a drop from
-  outside of that one file.
+  D143), unchecked, and whether it came from one of our views (D147).
 - `DragOver`: a drag the launcher would take came over it (`true`), or
   left it or was dropped (`false`) (`Takes::over`, W4).
 - `Clicked`: the user pressed a mouse button on the view.
@@ -1035,7 +1033,7 @@ has the drag listener below as its setup script in a test-hooks build. It takes 
 carried becomes `ViewEvent::Dropped`, with the same key, and is checked
 in `main.rs`. A drag it would take coming over it, and leaving or
 dropped, becomes `ViewEvent::DragOver`, with the same key, so main can
-outline its drop card (W4); the bar's drags show nothing of the kind.
+outline the launcher; the bar's drags show nothing of the kind.
 
 ```rust
 pub fn build_launcher(container: &Container, to: &ViewSender) -> wry::Result<WebView> {
@@ -1137,7 +1135,7 @@ messages to (`viewer::MAX_PASTE_BYTES`), so the two can't disagree.
 
 A terminal takes drops from outside (D221), as the launcher and the bar
 do: natively, never shown to its page, through `takes`, which tells the
-drag it may copy (`over` does nothing: a terminal shows no drop card).
+drag it may copy (`over` does nothing: a terminal shows no outline).
 What the drop carried becomes text (`terminal_drops`), which goes to main
 as `TerminalDrop`, and from there to the page, which pastes it as it
 pastes the clipboard (`main.md`, "Terminal messages"): the paste guard

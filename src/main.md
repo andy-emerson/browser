@@ -349,8 +349,10 @@ once the loop has ended, when there is no one left to tell.
   `closing`, the questions asked about unsaved edits, the Save As panel
   up and the saves being written, and what follows each ("Save As",
   "Closing with unsaved edits"), and `new_documents`, the addresses of the new documents New
-  Markdown has made this run, the only ones that open as a document ("A
-  new document"); and `typed_sign_in`, the name and password split from an
+  Document has made this run, the only ones that open as a document ("A
+  new document"); `field_focused`, whether the bar's address field has
+  the keyboard, which the start page's search box shows ("The
+  launcher's messages"); and `typed_sign_in`, the name and password split from an
   address just typed, with the page it goes to, while `navigate_user`
   hands it to that page's load (`load_user`); `link_asked`, the
   question each terminal's notice, or a notice for a web page, asks
@@ -439,6 +441,7 @@ struct Browser {
     docs: HashMap<DocKey, Doc>,
     closing: Closing,
     new_documents: std::collections::HashSet<String>,
+    field_focused: bool,
     full_screen: Option<String>,
     may_full_screen: Rc<RefCell<Option<String>>>,
     full_screen_asked: HashMap<String, KeyboardWas>,
@@ -1041,6 +1044,7 @@ impl Browser {
             docs: HashMap::new(),
             closing: Closing::default(),
             new_documents: std::collections::HashSet::new(),
+            field_focused: false,
             full_screen: None,
             may_full_screen: Rc::default(),
             full_screen_asked: HashMap::new(),
@@ -1634,6 +1638,7 @@ impl Browser {
             ChromeMessage::Stop {} => self.act(ui::Command::Stop),
             ChromeMessage::ToggleTrust {} => self.toggle_trust(),
             ChromeMessage::ToggleFavorite {} => self.act(ui::Command::ToggleFavorite),
+            ChromeMessage::FieldFocus { focused } => self.field_focus(focused),
         }
     }
 
@@ -3110,7 +3115,7 @@ press or a drag there (`end_drag_here`, above).
 ```rust
 fn acts_elsewhere(event: &Event<'_, AppEvent>) -> bool {
     match event {
-        Event::UserEvent(AppEvent::Chrome(m)) => !matches!(m, ui::ChromeMessage::Ready {}),
+        Event::UserEvent(AppEvent::Chrome(m)) => !matches!(m, ui::ChromeMessage::Ready {} | ui::ChromeMessage::FieldFocus { .. }),
         Event::UserEvent(
             AppEvent::Command(_)
             | AppEvent::BarPressed
@@ -3471,21 +3476,20 @@ impl Browser {
 
 ### The launcher's messages
 
-The launcher (D118) says when its page is ready, which is logged for the
-tests (`launcher-ready`); in a test-hooks build it is recorded in its
-running view and, the first time, the view is given the test hooks'
-navigation, as the bar and the pane are. The user choosing
-Terminal makes the launcher's page a terminal (`ui::Navigator::choose_terminal`,
-which keeps its id and its row); on the empty view's launcher, which has
-no page, it makes a new launcher row (`ui::Navigator::new_launcher`) and
-that its terminal. The launcher's view is then dropped and
-`apply` builds the terminal's in its place, as it builds any page's view,
-and saves. The choice is taken only from the page's current view, and only
-while that view is a launcher: `is_current` has already dropped a message
-from an old view, and the navigator refuses any page that isn't the
-launcher. It is the user acting, as a pane action is, so the bar's notice
-goes. When the page is ready it is sent the favorites
-(`push_launcher`), and its favorites' two controls (M6 T16) act only on
+The launcher (D118), the start page (D290), says when its page is ready,
+which is logged for the tests (`launcher-ready`); in a test-hooks build
+it is recorded in its running view and, the first time, the view is
+given the test hooks' navigation, as the bar and the pane are. A press
+on its search box (`search`, which names nothing) gives the bar's
+address field the keyboard, its text selected (`open_address`), so what
+the user types goes to the field and never through the launcher's
+channel: the search box *is* the address field, with its engine and its
+suggestions kept on the machine until Return (D216). The field says
+when it gains or loses the keyboard (`ChromeMessage::FieldFocus`), and
+every launcher running is told (`window.mako.field`, `tell_field`,
+logged as `launcher-field`), so the box shows a caret and a focused
+outline while what is typed goes to the field. When the page is ready it is sent the favorites
+(`push_launcher`) and whether the field has the keyboard, and its favorites' two controls (M6 T16) act only on
 a favorite in the list (`ui::Ui::favorite_asked`): opening a page opens
 it in the launcher's place as one address dropped there is (`dropped`,
 below: checked as typed, the launcher's view dropped and the page built
@@ -3494,10 +3498,7 @@ in its place); opening a lane opens it in the launcher's place
 dropped and `apply` building the pages); from the empty view's launcher
 it opens as a new lane (`open_lane`, under "The tabs' messages"); and
 removing either takes it off the list (`favorites_changed`, under "The
-favorites"). Its Open File… and Table cards do what File › Open File…
-does (`open_file`, under "Open File…"), and its New Markdown card what
-File › New Document does, in its place (`new_document`, under "A new
-document").
+favorites").
 
 ```rust
 impl Browser {
@@ -3512,6 +3513,11 @@ impl Browser {
                 testlog::event!("launcher-ready", { "entry": id });
                 self.read_background(id);
                 self.push_launcher(id);
+                self.tell_field(Some(id));
+            }
+            LauncherMessage::Search {} => {
+                testlog::event!("launcher-message", { "entry": id, "message": "Search" });
+                self.open_address();
             }
             LauncherMessage::OpenFavorite { ref url } | LauncherMessage::RemoveFavorite { ref url } => {
                 let name = if matches!(message, LauncherMessage::OpenFavorite { .. }) { "OpenFavorite" } else { "RemoveFavorite" };
@@ -3532,25 +3538,22 @@ impl Browser {
                     None => {}
                 }
             }
-            LauncherMessage::OpenFile {} => {
-                testlog::event!("launcher-message", { "entry": id, "message": "OpenFile" });
-                self.open_file();
-            }
-            LauncherMessage::OpenTable {} => {
-                testlog::event!("launcher-message", { "entry": id, "message": "OpenTable" });
-                self.open_file();
-            }
-            LauncherMessage::Terminal {} => {
-                testlog::event!("launcher-message", { "entry": id, "message": "Terminal" });
-                let page = if id == EMPTY { self.ui.rows.new_launcher() } else { id.to_string() };
-                if self.ui.rows.choose_terminal(&page) {
-                                self.stop(id);
-                    self.apply();
+        }
+    }
+
+    fn field_focus(&mut self, focused: bool) {
+        self.field_focused = focused;
+        self.tell_field(None);
+    }
+
+    fn tell_field(&self, id: Option<&str>) {
+        let on = self.field_focused;
+        for (page, running) in &self.running {
+            if let Running::Launcher(l) = running {
+                if id.is_none_or(|id| id == page) {
+                    testlog::event!("launcher-field", { "entry": page, "focused": on });
+                    let _ = l.view.evaluate_script(&format!("window.mako && window.mako.field && window.mako.field({on});"));
                 }
-            }
-            LauncherMessage::NewMarkdown {} => {
-                testlog::event!("launcher-message", { "entry": id, "message": "NewMarkdown" });
-                self.new_document(Some(id));
             }
         }
     }
@@ -3713,16 +3716,15 @@ impl Browser {
 }
 ```
 
-### The drop card
+### A drag over the launcher
 
-The launcher's drop card (W4) reads "Drop a file here to open it". A file
-dropped anywhere on the launcher is taken as any drop there is (above);
-the card shows that a drop would be taken. The launcher's page never
-sees the drag (D118), so it is told: a drag the launcher would take
-coming over it, and leaving it or dropped (`ViewEvent::DragOver`, from
-`wrapper::Takes::over`), sets the card's outline
-(`window.mako.dragging`), logged as `launcher-drag` with the page and
-whether the drag is over it. Such a drag is any the launcher takes, a
+A file dropped anywhere on the launcher is taken as any drop there is
+(above), and the whole page is outlined while a drag it would take is
+over it. The launcher's page never sees the drag (D118), so it is told:
+a drag the launcher would take coming over it, and leaving it or dropped
+(`ViewEvent::DragOver`, from `wrapper::Takes::over`), sets the page's
+outline (`window.mako.dragging`), logged as `launcher-drag` with the
+page and whether the drag is over it. Such a drag is any the launcher takes, a
 link's or text's too: GTK says what a drag offers as it moves, not
 whether it is a file.
 
@@ -5506,9 +5508,6 @@ impl Browser {
         }
         if (&self.ui.settings.terminal_font, self.ui.settings.terminal_font_size) != (&was.terminal_font, was.terminal_font_size) {
             self.tell_terminal_font(None);
-        }
-        if self.ui.settings.shell != was.shell {
-            self.push_launchers();
         }
         match self.settings.save(&self.ui.settings) {
             ui::Saved::Unchanged => {}
@@ -8009,32 +8008,27 @@ a web page: it loads only its bundled page, and nothing from the network.
 There is no address field in it, since the bar's takes the address (see
 `Running::focus`), as Safari's Start Page leaves it to the bar.
 
-Its page (`assets/launcher/launcher.html`) is laid out as JupyterLab's
-launcher is: under a heading for each kind of thing, a grid of cards, one
-click each. **Start** holds the things it makes: Terminal, naming the
-shell and the folder it starts in ("zsh in ~"); New Markdown, which does
-what New Document does ("A new document"); and the drop card, which
-shows a drop would be taken and, clicked, does what Open File… does
-("The drop card", "Open File…"); a kind added later is a card
-there, and none is shown before it is built. **Favorites** holds every favorite (M6 T16), a page or a lane, each a card
+Its page (`assets/launcher/launcher.html`) is the start page (D290), as
+Safari's Start Page and Chrome's New Tab page are: a search box, then
+**Favorites**, and nothing else. The box is not a text field: a press on
+it (or Enter or Space on it) gives the bar's address field the keyboard
+("The launcher's messages"), so it searches with the field's engine and
+its suggestions, and while the field has the keyboard the box shows a
+caret and a focused outline, as if typed into. **Favorites** holds every favorite (M6 T16), a page or a lane, each a card
 with a small control to remove it. A page opens in the launcher's place;
 a lane card opens a new lane. A favorite is shown by its title over its
 site; one with no title by its address (its path over its host, a file's
 name over its folder), so no two untitled ones look alike. With no favorite
 and no section, a dashed outline says how one is added. An empty section
-is still a section, and the outline stays hidden while one is drawn. Every card's face is a small picture of what it opens: Terminal's is
-a terminal, in the terminal's own colours, font and cursor; New
-Markdown's a page holding a heading's and three lines' grey bars; a favorite's is
-a page under a strip standing for the bar, with its site's initial
-(Mako fetches no site icons, D170, so an initial is what every favorite
-can show). Why this layout: the launcher is where
-anything starts, so the things to start come first and look like what they
-start, and a card's place doesn't depend on which kinds exist or how many
-favorites there are. The cards fill as many columns as the lane has room
+is still a section, and the outline stays hidden while one is drawn. A
+favorite's face is a page under a strip standing for the bar, with its
+site's initial (Mako fetches no site icons, D170, so an initial is what
+every favorite can show). The cards fill as many columns as the lane has room
 for, from a 600 px window with the rows pane open (one column) to a
-3440 px screen (eight), in a column no wider than 1180 px; every card and remove control is a button, reached
-by Tab in the order seen and pressed by Enter. Greys only, and no
-favorite's order changes here (no dragging).
+3440 px screen (eight), in a column no wider than 1180 px; the box and
+every card and remove control is a button, reached by Tab in the order
+seen and pressed by Enter. Greys only, and no favorite's order changes
+here (no dragging).
 
 The empty view, with no row selected, shows the launcher too: at every
 launch, and whenever nothing is left to show (D54 as the Human ruled it
@@ -8045,10 +8039,9 @@ view's error page is keyed), so no row is made for it and none piles up
 from launch to launch. It is placed in the content area while nothing is
 shown (`place_pages`) and gives the keyboard to the bar as a launcher's
 page does (`arrange_for`), and it goes once a row is selected (`apply`).
-What is chosen in it makes a row, since there is none to change: its
-Terminal a new row as New and then Terminal would (`handle_launcher`),
-and a favorite opened or addresses dropped on it a new row as New and
-then that drop would (`dropped`); an address refused there shows the
+What is chosen in it makes a row, since there is none to change: a
+favorite opened or addresses dropped on it a new row as New and then
+that drop would (`dropped`); an address refused there shows the
 empty view's error page, and no row is made. Both leave the empty view,
 so the new row is selected and its pages load, as when the user chooses
 a row in the pane.
@@ -8158,8 +8151,7 @@ to a program this account can run (`viewer::runnable_shell`), and why
 not when it isn't, in words that follow the path in a sentence. A new
 terminal runs that program when no test shell is named
 (`open_terminal`), and otherwise the account's shell, with the reason
-in its notice; the launcher's Terminal card names the same
-(`push_launcher`); and the Settings window sets a Shell only by it,
+in its notice; and the Settings window sets a Shell only by it,
 saying why not beside the field.
 
 ```rust
@@ -9736,36 +9728,17 @@ impl Browser {
 }
 ```
 
-`push_launcher` sends one launcher its state (`ui::Ui::launcher`), which
-its page shows (`window.mako.update`, in
+`push_launcher` sends one launcher its state (`ui::Ui::launcher`, the
+favorites), which its page shows (`window.mako.update`, in
 `assets/launcher/launcher.html`), and logs it (`launcher-state`, with the
-page's id, the list, the shell and the folder). The shell and the folder
-are the ones a terminal made now would have: the test hooks' shell where
-one is named (`test_shell`, its program), otherwise the Shell setting's
-program when it is set and runnable (`settings_shell`), otherwise the
-account's shell (`viewer::default_shell`); and the folder it starts in
-(`viewer::start_folder`, shown as the bar shows it). A change of the
-Shell setting sends every launcher running its state again
-(`push_launchers`, in `change_settings`), so the card follows it without
-the launcher being opened again. The card is worked out when a
-launcher's state is sent: a Shell that becomes runnable, or stops being
-so, without the setting changing shows on the next send (a launcher
-opened, the favorites changed, the setting set again), while a new
-terminal checks it as it starts. It is strings only, so it always
-serializes.
+page's id and the list).
 
 ```rust
 impl Browser {
     fn push_launcher(&self, id: &str) {
         let Some(Running::Launcher(l)) = self.running.get(id) else { return };
-        let program = test_shell()
-            .and_then(|p| p.split(' ').next().map(str::to_string))
-            .unwrap_or_else(|| settings_shell(&self.ui.settings.shell).ok().flatten().unwrap_or_else(viewer::default_shell));
-        let folder = viewer::start_folder().map(|f| ui::folder_shown(&f, dirs::home_dir().as_deref())).unwrap_or_default();
-        let state = self.ui.launcher(&ui::shell_shown(&program), &folder);
-        testlog::event!("launcher-state", {
-            "entry": id, "favorites": state.favorites, "shell": state.shell, "folder": state.folder
-        });
+        let state = self.ui.launcher();
+        testlog::event!("launcher-state", { "entry": id, "favorites": state.favorites });
         let json = serde_json::to_string(&state).expect("the launcher's state serializes");
         let _ = l.view.evaluate_script(&format!("window.mako && window.mako.update({json});"));
     }

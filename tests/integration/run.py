@@ -1350,7 +1350,7 @@ def launcher_pair_run(mover, side):
     the pair is arranged, our views are asked where the launcher's elements
     are, and the window is read where the launcher is, at each drawing,
     until that half is drawn (more than a few colours: its text and
-    button). Returns what was seen."""
+    search box). Returns what was seen."""
     reset_server_log()
     data = WORK / f"launcher-pair-{mover}-{side}-{time.time_ns()}"
     write_rows(data, [("e2", ("e1", "http://localhost:8080/bright?n=P", "page"), None)])
@@ -1401,17 +1401,116 @@ def launcher_pair_run(mover, side):
     return seen
 
 
+def scenario_start_page():
+    """D290: the start page is a search box and the favorites, and its
+    search box is the address field.
+
+    From a first launch (the empty view's launcher, no favorites):
+    1. At rest the bar's field has the keyboard (D118): the launcher is
+       told so (launcher-field true) and the box shows it (its outline
+       solid). Tab moves the keyboard to the bar's next control: the
+       launcher is told (false), and the box's outline goes.
+    2. A real click on the box: the launcher's one message, `search`; the
+       address field gets the keyboard (open-address), the launcher is
+       told (true), and the box is outlined again.
+    3. "mako start page" typed with real keys: each change reaches the
+       bar's field (its `suggest` messages, the last holding the whole
+       text), nothing is requested and nothing navigates while typing
+       (no navigation, no page load), and no launcher message holds text.
+    4. Return: the field's text is searched as typed in the field is, the
+       search engine's address allowed for a web page in a new lane, e1.
+    The only launcher message logged in the run is `search`; and the page
+    has no card (Terminal, New Markdown, Open File…, Table)."""
+    label = "start page"
+    reset_server_log()
+    words = "mako start page"
+    seen = {}
+
+    def box(st, what):
+        items = search_box(st, what) or []
+        return next((i for i in items if i.get("mako") == LAUNCHER_SEARCH and i.get("view") == "launcher"), {}), items
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and logged(is_event("launcher-ready", entry=""), "the empty view's launcher")):
+            return
+        seen["told rest"] = logged(is_event("launcher-field", entry="", focused=True), "the launcher told the field has the keyboard")
+        seen["rest"], seen["items"] = box(st, "at rest")
+        # 1. Tab: the keyboard leaves the field for the bar's next control.
+        t = seen["t tab"] = time.time()
+        xdo("key", "Tab")
+        seen["told off"] = logged(lambda e: is_event("launcher-field", entry="", focused=False)(e), "the launcher told it went",
+                                  after=t)
+        seen["off"], _ = box(st, "the field left")
+        # 2. A click on the box.
+        r = seen["off"].get("rect")
+        if not r:
+            return
+        t = seen["t click"] = time.time()
+        click_rect(wid, r)
+        seen["msg"] = logged(is_event("launcher-message", entry="", message="Search"), "the box's search", after=t)
+        seen["opened"] = logged(is_event("open-address"), "the address field given the keyboard", after=t)
+        seen["told on"] = logged(is_event("launcher-field", entry="", focused=True), "the launcher told the field has it", after=t)
+        seen["on"], _ = box(st, "after the click")
+        if not (seen["opened"] and seen["told on"]):
+            return
+        # 3. Typed.
+        t = seen["t type"] = time.time()
+        xdo("type", "--delay", "40", words)  # --delay: input pacing, not a wait
+        seen["typed"] = logged(lambda e: e["event"] == "chrome-message" and e["detail"]["message"].startswith("Suggest {")
+                               and json.dumps(words) in e["detail"]["message"], "the field's last change", after=t)
+        watch_on(time.time(), 0.5)  # the subject: nothing requested or loaded while typing
+        # 4. Return.
+        t = seen["t return"] = time.time()
+        xdo("key", "Return")
+        seen["search"] = logged(lambda e: e["event"] == "navigation" and e["detail"].get("decision") == "Allow"
+                                and e["detail"].get("url", "").startswith("https://search.brave.com/")
+                                and "mako" in e["detail"].get("url", ""), "the search", after=t)
+        seen["load"] = logged(is_event("entry-opened", entry="e1", kind="page"), "the search's page in e1", after=t)
+        seen["end"] = time.time()
+
+    log = steps_run(None, drive)
+    ev = events(log)
+    check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
+    cards = [i.get("mako") for i in seen.get("items") or [] if i.get("view") == "launcher"
+             and i.get("mako") in ("button#terminal", "button#new-markdown", "button#open-file", "button#open-table")]
+    check(f"{label}: the start page shows its search box and no card",
+          seen.get("rest", {}).get("visible") is True and cards == [], (seen.get("rest"), cards))
+    check(f"{label}: at rest the field has the keyboard, and the box shows it (outlined)",
+          bool(seen.get("told rest")) and seen.get("rest", {}).get("ring") == "solid", seen.get("rest", {}).get("ring"))
+    check(f"{label}: the keyboard leaving the field is told to the launcher, and the box's outline goes",
+          bool(seen.get("told off")) and seen.get("off", {}).get("ring") == "none", seen.get("off", {}).get("ring"))
+    check(f"{label}: a click on the box sends search, and the address field gets the keyboard, the box outlined",
+          bool(seen.get("msg")) and bool(seen.get("opened")) and bool(seen.get("told on"))
+          and seen.get("on", {}).get("ring") == "solid", seen.get("on", {}).get("ring"))
+    t_type, t_ret = seen.get("t type"), seen.get("t return")
+    suggests = [e["detail"]["message"] for e in ev if e["event"] == "chrome-message" and t_type is not None
+                and t_ret is not None and t_type <= e["t"] < t_ret and e["detail"]["message"].startswith("Suggest {")]
+    check(f"{label}: the keys typed reach the address field (its suggest messages, the last the whole text)",
+          bool(seen.get("typed")) and bool(suggests) and json.dumps(words) in suggests[-1], suggests[-3:])
+    moved = [(e["event"], e["detail"]) for e in ev if t_type is not None and t_ret is not None and t_type <= e["t"] < t_ret
+             and e["event"] in ("navigation", "page-load", "entry-opened")]
+    check(f"{label}: nothing is requested or loaded while typing", t_type is not None and moved == [] and paths() == [],
+          (moved, paths()))
+    msgs = [e["detail"] for e in ev if e["event"] == "launcher-message"]
+    check(f"{label}: the only launcher message is search, holding no text",
+          [m.get("message") for m in msgs] == ["Search"] and all(words not in json.dumps(m) for m in msgs), msgs)
+    check(f"{label}: Return searches the field's text, as the address field does, in a new lane (e1)",
+          bool(seen.get("search")) and seen["search"]["detail"].get("entry") == "e1" and bool(seen.get("load")),
+          seen.get("search") and seen["search"]["detail"])
+
+
 def scenario_launcher_pair():
     """B46: a launcher shows in its half of a pair whichever side it is on,
-    and whichever of the two was paired into the other's row: its Terminal
-    button is visible there (our views' own answer), and the screen shows
+    and whichever of the two was paired into the other's row: its search
+    box is visible there (our views' own answer), and the screen shows
     the launcher drawn in that half (more than a flat colour)."""
     for mover in ["page", "launcher"]:
         for side in ["right", "left"]:
             r = launcher_pair_run(mover, side)
             label = f"launcher pair ({mover} paired on the {side})"
-            btn = [i for i in r.get("items") or [] if i.get("mako") == LAUNCHER_TERMINAL and i.get("view") == "launcher"]
-            check(f"{label}: the launcher's Terminal button is visible in its half",
+            btn = [i for i in r.get("items") or [] if i.get("mako") == LAUNCHER_SEARCH and i.get("view") == "launcher"]
+            check(f"{label}: the launcher's search box is visible in its half",
                   bool(btn) and btn[0].get("visible") is True and bool(r.get("rect"))
                   and r["rect"][0] <= btn[0]["rect"][0] < r["rect"][0] + r["rect"][2], (btn, r.get("rect")))
             check(f"{label}: the screen shows the launcher drawn in its half", (r.get("colours") or 0) > 8,
@@ -5296,9 +5395,9 @@ def with_setup(steps, drive, takes_steps=True):
 #            getBoundingClientRect()). A view that isn't on screen (the
 #            closed pane) reports its elements not visible, or none. Like
 #            pane-rects, a test-hooks script of Rust's, not the views' own.
-#   The launcher's Terminal card is its button#terminal (M5 T6, MN-P6:
-#   found by the page's own id, no data-mako). Where in the launcher it sits
-#   is the build's.
+#   The start page's search box is its button#search (D290: found by the
+#   page's own id, no data-mako), and the page's main element main#start.
+#   Where in the launcher they sit is the build's.
 #   MAKO_TEST_CHROME_NAV (main.md, "Our views' navigation") is given to the
 #   launcher's view once its page says it is ready (as to the bar's and the
 #   pane's; a terminal's gets it as it is built), so chrome-lock sees it
@@ -5310,7 +5409,11 @@ def with_setup(steps, drive, takes_steps=True):
 # close e1, pair e3, shell-end's e1 and e3), so make_terminal waits on it.
 
 WINDOW_AREA = (0, 0, 1200, 800)  # on the screen: the window is at 0, 0
-LAUNCHER_TERMINAL = "button#terminal"  # the launcher's Terminal button, by its id
+# The bar's field also says whether it has the keyboard (field-focus,
+# D290), as a chrome-message of its own; a check of which messages a
+# click sent leaves those out.
+LAUNCHER_SEARCH = "button#search"  # the start page's search box, by its id
+LAUNCHER_PAGE = "main#start"  # the start page's whole page, outlined while a drag is over it
 UI_ASKS = {"n": 0}
 
 
@@ -5331,10 +5434,10 @@ def ui_shown(items, name):
     return [i for i in items or [] if i.get("mako") == name and i.get("visible") is True]
 
 
-def terminal_button(st, what, timeout=WAIT):
-    """Waits for the launcher's Terminal button to show (D118):
+def search_box(st, what, timeout=WAIT):
+    """Waits for the launcher's search box to show (D290):
     asks our views where their elements are, and again after each drawing
-    in the window since the last asking, until the button is visible.
+    in the window since the last asking, until the box is visible.
     Returns that answer's items, or None, with a failed check, if it never
     shows within `timeout` s or nothing more is drawn."""
     deadline = time.monotonic() + timeout
@@ -5343,13 +5446,13 @@ def terminal_button(st, what, timeout=WAIT):
         since = XCONN.drawn_count
         UI_ASKS["n"] += 1
         items = ui_rects(st, f"{what} {UI_ASKS['n']}")
-        if items is None or ui_shown(items, LAUNCHER_TERMINAL):
+        if items is None or ui_shown(items, LAUNCHER_SEARCH):
             return items
         left = deadline - time.monotonic()
         if left <= 0:
-            check(f"waited for the Terminal button to show ({what})", False, f"not seen within {timeout} s")
+            check(f"waited for the search box to show ({what})", False, f"not seen within {timeout} s")
             return None
-        if not wait_until(lambda: XCONN.drawn_in(since, WINDOW_AREA), f"a drawing that may show the Terminal button ({what})",
+        if not wait_until(lambda: XCONN.drawn_in(since, WINDOW_AREA), f"a drawing that may show the search box ({what})",
                           timeout=left, x=True, alive=CURRENT.get("proc")):
             return None
 
@@ -7866,8 +7969,8 @@ def scenario_refusal_pages():
        search since D215): the error page fills the
        content area, over the launcher; no row is made; Back leaves it,
        to the empty view, its launcher drawn again. The launcher's ground
-       is the error page's grey, so the screen is read at the middle of
-       its Terminal card's dark face.
+       is the error page's grey, so the screen is read inside its search
+       box's right end, the box's own ground (the bar's field's).
     2. e2 selected, e1 showing /bright, then in turn: TYPED_NOT_AN_ADDRESS, a typed
        `javascript:` URL, a public `http://` address, and (round 2) text
        holding a right-to-left override (U+202E), which the field and the
@@ -7909,9 +8012,9 @@ def scenario_refusal_pages():
     white = "rgb(255,255,255)"
     # The empty view shows the launcher (D54 as the Human ruled it on
     # 2026-11-24), whose ground is the error page's own grey, so the two
-    # are told apart where the launcher draws something else: the middle
-    # of its Terminal card's face, the terminal's dark ground.
-    screen_bg = css_colour("launcher/launcher.html", "--screen")
+    # are told apart where the launcher draws something else: inside its
+    # search box's right end, clear of its icon and words, the box's ground.
+    screen_bg = css_colour("launcher/launcher.html", "--page")
 
     def drive(st):
         wid = window_id()
@@ -7923,20 +8026,20 @@ def scenario_refusal_pages():
             return shows(lambda: window_pixels(wid, [ERROR_POINT]), ok, what)
 
         # 1. The empty view, its launcher drawn first.
-        items = terminal_button(st, "the empty view's launcher")
-        card = (ui_shown(items, LAUNCHER_TERMINAL) or [{}])[0].get("rect") if items else None
-        face = (int(card[0] + card[2] / 2), int(card[1] + card[2] * 10 / 32)) if isinstance(card, list) else None
+        items = search_box(st, "the empty view's launcher")
+        card = (ui_shown(items, LAUNCHER_SEARCH) or [{}])[0].get("rect") if items else None
+        face = (int(card[0] + card[2] - 40), int(card[1] + card[3] / 2)) if isinstance(card, list) else None
         seen["face"] = face
 
         def at_face(ok, what):
             return shows(lambda: window_pixels(wid, [face]), ok, what) if face else None
 
-        seen["launcher"] = at_face(lambda v: v == [screen_bg], "the empty view's launcher drawn (its Terminal card)")
+        seen["launcher"] = at_face(lambda v: v == [screen_bg], "the empty view's launcher drawn (its search box)")
         r = refusal_run(st, "", TYPED_NOT_AN_ADDRESS, "the empty view")
         seen["empty"] = {"t": r[0], "shown": r[1], "read": r[2], "held": r[3]}
         seen["empty"]["drawn"] = on_screen(lambda v: v == [error_bg], "the empty view's error page drawn")
         seen["empty"]["covered"] = at_face(lambda v: v is not None and v != [screen_bg],
-                                           "the launcher's card covered by the error page")
+                                           "the launcher's search box covered by the error page")
         screenshot("t9-error-empty-view")
         tb, gone = back_from_refusal(st, "", "the empty view")
         seen["empty"].update(back=tb, gone=gone)
@@ -7993,8 +8096,8 @@ def scenario_refusal_pages():
     held = between(sh and sh["t"], gone and gone["t"], lambda e: e["event"] == "address")
     check(f"{label}, empty view: the field holds the typed text throughout, with no notice",
           bool(held) and all(field_holds(TYPED_NOT_AN_ADDRESS)(e) for e in held), [e["detail"] for e in held])
-    check(f"{label}, empty view: control: before the refusal the empty view's launcher is drawn (its Terminal card's "
-          "dark face)", seen.get("launcher") == [screen_bg], (seen.get("face"), seen.get("launcher")))
+    check(f"{label}, empty view: control: before the refusal the empty view's launcher is drawn (its search "
+          "box's ground)", seen.get("launcher") == [screen_bg], (seen.get("face"), seen.get("launcher")))
     check(f"{label}, empty view: on screen, the error page is drawn over the launcher, and gone after Back, the "
           "launcher drawn again",
           em.get("drawn") == [error_bg] and em.get("covered") not in (None, [screen_bg]) and em.get("undrawn") == [screen_bg],
@@ -23992,14 +24095,15 @@ NP_FIRST, NP_TYPED = "http://localhost:8080/np-first", "http://localhost:8080/np
 
 
 def scenario_new_page():
-    """M4 T5, D118 (which replaced D98): New opens a launcher, our own
-    screen (level 1) in the new row, holding a Terminal button, and leaves
-    the keyboard in the bar's address field, so typing needs no click.
-    Typing an address there loads that page in the launcher's row; the
-    Terminal button makes a terminal in that row, whose shell runs. Each run
-    starts from a file holding one page row (e2), and reads the pane's rows
-    after New and after each. Needs the step ui-rects (specified above
-    make_terminal) to find the button, which is pressed with a real click.
+    """M4 T5, D118 (which replaced D98), D290: New opens a launcher, the
+    start page, our own screen (level 1) in the new row, holding its search
+    box, and leaves the keyboard in the bar's address field, so typing
+    needs no click. Typing an address there loads that page in the
+    launcher's row; Open Terminal (D289, the ☰ menu's) makes a terminal in
+    a lane of its own, whose shell runs. Each run starts from a file
+    holding one page row (e2), and reads the pane's rows after New and
+    after each. Needs the step ui-rects (specified above make_terminal) to
+    find the search box.
     That the launcher refuses navigation as our other views do is
     chrome-lock's; a file dropped on it is T4's (D97).
 
@@ -24037,13 +24141,13 @@ def scenario_new_page():
                 and a is not None and e["t"] >= a and (b is None or e["t"] < b)]
 
     def in_row(ev, items, a, b=None):
-        """Whether the launcher's Terminal button sits in the shown row: the
-        last arrange in [a, b) shows row e4 alone, and the button, in the
+        """Whether the launcher's search box sits in the shown row: the
+        last arrange in [a, b) shows row e4 alone, and the box, in the
         view named "launcher", lies inside that row's area (`left`)."""
         arr = [e["detail"] for e in ev if e["event"] == "arrange" and a is not None and e["t"] >= a
                and (b is None or e["t"] < b)]
         last = arr[-1] if arr else None
-        btn = ui_shown(items, LAUNCHER_TERMINAL)
+        btn = ui_shown(items, LAUNCHER_SEARCH)
         if not (last and btn and last.get("selected") == "e4" and len(last.get("shown") or []) == 1):
             return False, (last, btn)
         L, r = arranged_at(last, 0), btn[0].get("rect")
@@ -24070,7 +24174,7 @@ def scenario_new_page():
             return
         seen["field"] = shows(lambda: XCONN.rgb(wid, [FIELD_BORDER]), lambda v: v == want_focus,
                               "the address field focused after New")
-        seen["launcher"] = terminal_button(st, "np-launcher")
+        seen["launcher"] = search_box(st, "np-launcher")
         # Typed with no click first: the keys go where the keyboard is.
         seen["t_type"] = time.time()
         xdo("type", "--delay", "15", "localhost:8080/np-typed")  # --delay: input pacing, not a wait
@@ -24092,11 +24196,11 @@ def scenario_new_page():
           bool(seen.get("before")) and any(i.get("view") == "pane" for i in seen["before"]), seen.get("before"))
     check(f"{label}: control: e1 was loaded and shown before New", "/np-first" in paths(), paths())
     check(f"{label}: control: the bar's New button was clicked", t_new is not None, seen)
-    check(f"{label}: control: with no launcher shown, no Terminal button shows (it is part of the launcher)",
-          seen.get("before") is not None and not ui_shown(seen["before"], LAUNCHER_TERMINAL),
-          ui_shown(seen.get("before"), LAUNCHER_TERMINAL))
+    check(f"{label}: control: with no launcher shown, no search box shows (it is part of the launcher)",
+          seen.get("before") is not None and not ui_shown(seen["before"], LAUNCHER_SEARCH),
+          ui_shown(seen.get("before"), LAUNCHER_SEARCH))
     msgs = [e["detail"]["message"] for e in ev if e["event"] == "chrome-message" and t_new is not None
-            and e["t"] >= t_new and (t_type is None or e["t"] < t_type)]
+            and e["t"] >= t_new and (t_type is None or e["t"] < t_type) and not e["detail"]["message"].startswith("FieldFocus")]
     check(f"{label}: the click on New sends New, and only it", msgs == ["New"], msgs)
     after_new = last_pane(ev, t_new, t_type) if t_new is not None else None
     check(f"{label}: after New, a new row e4 first, selected, holds one thing, not a terminal; e2 is left alone",
@@ -24106,7 +24210,7 @@ def scenario_new_page():
     check(f"{label}: the launcher is not a web page (no content view built by New)",
           t_new is not None and content_views(ev, t_new, t_type) == [], content_views(ev, t_new, t_type))
     ok, why = in_row(ev, seen.get("launcher"), t_new, t_type)
-    check(f"{label}: the launcher, one of our own views, shows in the new row with its Terminal button", ok, why)
+    check(f"{label}: the launcher, one of our own views, shows in the new row with its search box", ok, why)
     check(f"{label}: after New, the address field has the keyboard: shown focused on screen",
           seen.get("field") == want_focus, (seen.get("field"), want_focus))
     nav_msgs = [e["detail"]["message"] for e in ev if e["event"] == "chrome-message" and t_type is not None
@@ -24121,8 +24225,8 @@ def scenario_new_page():
     shape = [(r, [(p.get("kind"), p.get("url")) for p in pages]) for r, pages in nav_rows(nav) or []] if nav else None
     check(f"{label}: the file holds the two rows, row e4 the typed page",
           shape == [("e4", [("page", NP_TYPED)]), ("e2", [("page", NP_FIRST)])], nav)
-    check(f"{label}: once the typed page has replaced the launcher, no Terminal button shows",
-          seen.get("loaded") is not None and not ui_shown(seen["loaded"], LAUNCHER_TERMINAL), seen.get("loaded"))
+    check(f"{label}: once the typed page has replaced the launcher, no search box shows",
+          seen.get("loaded") is not None and not ui_shown(seen["loaded"], LAUNCHER_SEARCH), seen.get("loaded"))
 
     # 2. New, then Open Terminal: the terminal is a lane of its own, and
     # the launcher stays in its lane.
@@ -24144,7 +24248,7 @@ def scenario_new_page():
         if not (new and pane_after("after New", lambda d: len(d.get("rows", [])) == 2, new["t"])):
             return
         seen["t_new"] = new["t"]
-        seen["launcher"] = terminal_button(st, "np-launcher")
+        seen["launcher"] = search_box(st, "np-launcher")
         t = seen["t_press"] = open_terminal(st, "np-button")
         if not t:
             return
@@ -24650,7 +24754,7 @@ def scenario_new_on_bar():
           pane is not None and BAR_NEW not in pane, (pane or {}).get(BAR_NEW))
     check(f"{label}: control: the bar's New was clicked", t_new is not None, seen.get("pane open"))
     msgs = [e["detail"]["message"] for e in ev if e["event"] == "chrome-message" and t_new is not None
-            and e["t"] >= t_new and (t_type is None or e["t"] < t_type)]
+            and e["t"] >= t_new and (t_type is None or e["t"] < t_type) and not e["detail"]["message"].startswith("FieldFocus")]
     check(f"{label}: the click on the bar's New sends the bar's New, and only it", msgs == ["New"], msgs)
     pmsgs = [e["detail"]["message"] for e in ev if e["event"] == "pane-message" and t_new is not None
              and e["t"] >= t_new and (t_type is None or e["t"] < t_type)]
@@ -24946,7 +25050,7 @@ def scenario_home():
     check(f"{label}: Home is enabled on a web page", home_state(seen.get("page")) == "enabled", home_state(seen.get("page")))
     check(f"{label}: control: Home was clicked on the page", t_home is not None)
     msgs = [e["detail"]["message"] for e in ev if e["event"] == "chrome-message" and t_home is not None
-            and t_home <= e["t"] < (t_again or float("inf"))]
+            and t_home <= e["t"] < (t_again or float("inf")) and not e["detail"]["message"].startswith("FieldFocus")]
     check(f"{label}: the click sends the bar's Home, and only it", msgs == ["Home"], msgs)
     stopped = [e["detail"]["entry"] for e in ev if e["event"] == "entry-stopped" and t_home is not None
                and t_home <= e["t"] < (t_again or float("inf"))]
@@ -34489,85 +34593,6 @@ def terminal_options(st, what):
     return ev and ev["detail"]["options"]
 
 
-def scenario_launcher_shell():
-    """The launcher's Terminal card names the shell a terminal made now
-    would run, the Shell setting's when it is set and runnable (Settings
-    › General › Terminal), and follows the setting as it changes. No test
-    shell is named for these runs (MAKO_TEST_SHELL unset), so the
-    browser's own choice is what shows. The account's shell is read here
-    as the browser reads it: no SHELL in its environment, so the account's
-    entry (its program's file name).
-
-    1. At launch, with the Shell field empty, the empty view's launcher
-       names the account's shell.
-    2. The Shell set to /usr/bin/dash: the launcher showing is sent its
-       state again, naming dash.
-    3. A launcher made then (New) names dash, and Open Terminal starts
-       /usr/bin/dash.
-    4. The Shell emptied: a launcher made then names the account's shell
-       again.
-    5. A run of its own, its settings.toml naming /bin/fsh, which isn't
-       there: the card names the account's shell, as a terminal would
-       run it."""
-    import pwd
-    account = os.path.basename(pwd.getpwuid(os.getuid()).pw_shell or "/bin/sh")
-    seen = {}
-
-    def shells(after, entry):
-        return logged(lambda e: e["event"] == "launcher-state" and e["detail"]["entry"] == entry and e["t"] >= after,
-                      f"the launcher {entry!r}'s state", after=after)
-
-    def drive(st):
-        if not bar_ready():
-            return
-        seen["start"] = shells(0, "")
-        t = time.time()
-        if not settings_step(st, {"type": "shell", "path": "/usr/bin/dash"}):
-            return
-        seen["set"] = shells(t, "")
-        t = time.time()
-        if handled(st, "bar", {"type": "new"}):
-            seen["new"] = logged(lambda e: e["event"] == "launcher-state" and e["detail"]["entry"] != "" and e["t"] >= t,
-                                 "the new launcher's state", after=t)
-            entry = seen["new"] and seen["new"]["detail"]["entry"]
-            pressed = entry and open_terminal(st, "Open Terminal, Shell dash")
-            seen["started"] = pressed and logged(lambda e: e["event"] == "shell-started" and e["t"] >= pressed,
-                                                 "the terminal's shell started", after=pressed)
-        if settings_step(st, {"type": "shell", "path": ""}):
-            t = time.time()
-            if handled(st, "bar", {"type": "new"}):
-                seen["emptied"] = logged(lambda e: e["event"] == "launcher-state" and e["t"] >= t,
-                                         "a new launcher's state", after=t)
-
-    steps_run(None, drive)
-    sh = lambda k: ((seen.get(k) or {}).get("detail") or {}).get("shell")
-    check(f"launcher shell: at launch, with no Shell set, the Terminal card names the account's shell ({account})",
-          sh("start") == account, sh("start"))
-    check("launcher shell: the Shell set to /usr/bin/dash, the launcher showing names dash at once",
-          sh("set") == "dash", sh("set"))
-    started = (seen.get("started") or {}).get("detail") or {}
-    check("launcher shell: a launcher made then names dash, and Open Terminal starts /usr/bin/dash",
-          sh("new") == "dash" and started.get("argv") == ["/usr/bin/dash"], (sh("new"), started))
-    check("launcher shell: the Shell emptied, a launcher made then names the account's shell again",
-          sh("emptied") == account, sh("emptied"))
-    # 5. A Shell set to a program that isn't there.
-    data = WORK / f"launcher-shell-{time.time_ns()}"
-    data.mkdir()
-    (data / "settings.toml").write_text(
-        'version = 5\nhome = ""\ndownloads = ""\nzoom = 1.0\nappearance = "system"\noption-as-meta = false\n'
-        'shell = "/bin/fsh"\nterminal-font = ""\nterminal-font-size = 13\ndevelop = false\n'
-        'trust-at-launch = "as-quit"\n\n[trust]\naddress-passwords = "follow-trust"\nblocking = "follow-trust"\n'
-        'history = "follow-trust"\nsite-data = "follow-trust"\n')
-    missing = {}
-
-    def drive_missing(st):
-        if bar_ready():
-            missing["state"] = shells(0, "")
-    steps_run(None, drive_missing, data_dir=data)
-    got = ((missing.get("state") or {}).get("detail") or {}).get("shell")
-    check(f"launcher shell: a Shell that isn't there (/bin/fsh): the card names the account's shell ({account}), "
-          "as a terminal would run it", got == account, got)
-
 def scenario_terminal_settings():
     """Settings › General › Terminal's Shell,
     Font and its size, in settings.toml version 5.
@@ -36096,7 +36121,7 @@ def scenario_appearance():
         if not wid:
             return
         s["first pixel"] = rgb_at(wid, [ground])[0]  # no wait: the control for run 2's
-        if not (bar_ready() and terminal_button(st, "the empty view's launcher")):
+        if not (bar_ready() and search_box(st, "the empty view's launcher")):
             return
         t0 = time.time()
         s["launch"] = next((e["detail"] for e in events(CURRENT["log"]) if e["event"] == "appearance"), None)
@@ -36229,7 +36254,7 @@ def scenario_appearance():
         if not wid:
             return
         r["first pixel"] = rgb_at(wid, [ground])[0]  # no wait: as the window first shows
-        if not (bar_ready() and terminal_button(st, "the launcher after a relaunch")):
+        if not (bar_ready() and search_box(st, "the launcher after a relaunch")):
             return
         t = time.time()
         r["launch"] = next((e["detail"] for e in events(CURRENT["log"]) if e["event"] == "appearance"), None)
@@ -36276,7 +36301,7 @@ def scenario_appearance():
         if not wid:
             return
         q["first pixel"] = rgb_at(wid, [ground])[0]  # no wait, for comparison with run 2's
-        if not (bar_ready() and terminal_button(st, "the launcher, a dark system")):
+        if not (bar_ready() and search_box(st, "the launcher, a dark system")):
             return
         q["launch"] = next((e["detail"] for e in events(CURRENT["log"]) if e["event"] == "appearance"), None)
         q["told"] = told(st, "a dark system")
@@ -36336,12 +36361,11 @@ def scenario_favorites():
        on end of input), and no command is given; the star is greyed.
     7. The launcher's cards (M6 T17), from a hand-written list of five
        untitled favorites (two pages on one site, two files of one name in
-       two folders, the site's root) and a titled one, with no test shell:
-       the Tab order is Terminal, then each favorite's card and its Remove
-       (the page's document order, and no tabindex anywhere in it); each
+       two folders, the site's root) and a titled one: the Tab order is
+       the search box, then each favorite's card and its Remove (the
+       page's document order, and no tabindex anywhere in it); each
        untitled card is named by its address and every card's and every
-       Remove's name is distinct; and Terminal's card names the shell that
-       a terminal made from it says it is ($0), "in ~".
+       Remove's name is distinct.
     8. A lane favorite (two pages) written in favorites.toml: New's launcher
        lists it, and a real click on its card opens it in that launcher's
        place. The lane count is unchanged, the launcher is gone, and the
@@ -36477,8 +36501,8 @@ def scenario_favorites():
     check(f"{label}: New's launcher is sent the list",
           (st_.get("detail") or {}).get("favorites") == launcher_favorites([(FAV_A, "hist fava", "localhost")]),
           st_.get("detail"))
-    check(f"{label}: ... with the shell for its Terminal card, and the folder it starts in, the home folder (~)",
-          bool((st_.get("detail") or {}).get("shell")) and (st_.get("detail") or {}).get("folder") == "~", st_.get("detail"))
+    check(f"{label}: ... and nothing else (the start page has no cards, D290)",
+          sorted((st_.get("detail") or {}).keys()) == ["entry", "favorites"], st_.get("detail"))
     check(f"{label}: the star is greyed on the launcher, still there (D121)", star_state(seen.get("launcher star")) == "disabled",
           star_state(seen.get("launcher star")))
     check(f"{label}: a real click on the launcher's favorite asks to open it", bool(seen.get("open msg")))
@@ -36639,19 +36663,12 @@ def scenario_favorites():
             return
         items = launcher_items(st, "cards")
         seen["items"] = [i for i in items or [] if i.get("view") == "launcher"]
-        t = open_terminal(st, "cards terminal")
-        if not (t and logged(is_event("terminal-ready", entry="e3"), "the terminal ready", after=t)):
-            return
-        # The shell's own name for itself ($0, "-bash" for a login shell).
-        xdo("type", "--delay", "40", "printf 'sh-%s-ell\\n' \"${0#-}\"")  # --delay: input pacing, not a wait
-        xdo("key", "Return")
-        seen["screen"] = screen_until(st, lambda s: re.search(r"sh-([A-Za-z0-9_.+/-]+)-ell", s), "the shell to name itself")
 
     steps_run(None, run4, data_dir=data)
     items = seen.get("items") or []
-    focusable = [i for i in items if i.get("mako") in (LAUNCHER_TERMINAL, DROP_CARD) or str(i.get("mako")).startswith("favorite-")]
-    want = [LAUNCHER_TERMINAL, DROP_CARD] + [f"favorite-{k}-{n}" for n in range(len(cards) + 2) for k in ("open", "remove")]
-    check(f"{label}: the launcher's Tab order is Terminal, the drop card (W4), then each favorite and its Remove, in the list's order "
+    focusable = [i for i in items if i.get("mako") == LAUNCHER_SEARCH or str(i.get("mako")).startswith("favorite-")]
+    want = [LAUNCHER_SEARCH] + [f"favorite-{k}-{n}" for n in range(len(cards) + 2) for k in ("open", "remove")]
+    check(f"{label}: the launcher's Tab order is the search box, then each favorite and its Remove, in the list's order "
           "(document order, and no element of the page sets a tabindex)",
           [i.get("mako") for i in focusable] == want and all(i.get("tabindex") is None for i in items)
           and "tabindex" not in (ROOT / "assets/launcher/launcher.html").read_text(),
@@ -36664,11 +36681,6 @@ def scenario_favorites():
                         "public.test https://public.test"]
           and opens[5] == "Other other.test" and len(set(opens)) == len(opens) and len(set(removes)) == len(removes)
           and removes[0] == "Remove /a, public.test, from Favorites", (opens, removes))
-    detail = next((i.get("name") for i in items if i.get("mako") == "span#terminal-detail"), None)
-    m = re.search(r"sh-([A-Za-z0-9_.+/-]+)-ell", seen.get("screen") or "")
-    runs = m and Path(m.group(1)).name
-    check(f"{label}: Terminal's card names the shell a terminal made now runs (Open Terminal's), in the home folder",
-          bool(runs) and detail == f"{runs} in ~", (detail, runs))
     # The long title is the last card. Its face must be drawn (WebKit gives a
     # button's absolute-only flex child width 0, then aspect-ratio height 0),
     # and the name's right edge must stay inside that card.
@@ -36975,19 +36987,17 @@ TABS_BASE = "http://localhost:8080/hist?n="
 TAB_IDS = {"open": "button#tab-open", "history": "button#tab-history", "favorites": "button#tab-favorites"}
 
 
-# ---------------------------------------------------------------- W4 T4: the drop card
+# ---------------------------------------------------------------- W4 T4: drops on the start page
 #
-# The launcher's drop card (main.md, "The drop card"): button#open-file in
-# its Start section, its face reading "Drop a file here to open it". The
-# test-log events read here, beside the launcher's own:
+# The start page takes a drop (main.md, "A drag over the launcher"), its
+# whole page (LAUNCHER_PAGE) outlined while a drag it would take is over
+# it. The test-log events read here, beside the launcher's own:
 #   launcher-drag {entry, over}    a drag the launcher would take came over
 #                                  it (true), or left it or was dropped (false)
 #   file-chooser {state, path}     the picker "open", "closed" (path null for
 #                                  a cancel), or "hook" (MAKO_TEST_FILE_CHOICE's
 #                                  answer, path null for a cancel), or "skipped"
 # ui-rects gives each launcher element's computed outline-style (`ring`).
-DROP_CARD = "button#open-file"
-DROP_CARD_TEXT = "Drop a file here to open it"
 
 
 def launcher_shows(st, name, what):
@@ -37010,21 +37020,21 @@ def launcher_shows(st, name, what):
 
 
 def drop_card_of(items):
-    """The launcher's drop card among a ui-rects answer's items, or {}."""
-    return next((i for i in items or [] if i.get("mako") == DROP_CARD and i.get("view") == "launcher"), {})
+    """The start page's whole page among a ui-rects answer's items, or {}."""
+    return next((i for i in items or [] if i.get("mako") == LAUNCHER_PAGE and i.get("view") == "launcher"), {})
 
 
 def scenario_drop_card():
-    """W4 T4: the launcher has a drop card.
+    """W4 T4, D290: the start page takes a drop, the whole page outlined
+    while a drag it would take is over it.
 
-    1. The empty view's launcher shows the card, button#open-file, beside
-       Terminal in Start, read as "Drop a file here to open it", not
-       outlined; Terminal's card is still first.
+    1. The empty view's launcher shows its page, main#start, not
+       outlined, and no card.
     2. A native file dragged from another program (the drag source's file
        window) over the launcher, held: the launcher is told the drag is
-       over it (launcher-drag true) and the card is outlined (its computed
+       over it (launcher-drag true) and the page is outlined (its computed
        outline-style solid); moved off the browser's window onto the
-       source's, still held: told it left (false) and the card not
+       source's, still held: told it left (false) and the page not
        outlined; released there, nothing opens.
     3. The same file dragged again and dropped on the launcher: told the
        drag is gone (false), and the file opens in the launcher's place, a
@@ -37076,7 +37086,7 @@ def scenario_drop_card():
                 return
             bo, fo = window_origin(wid), window_origin(fid[0])
             # 1. The card, at rest.
-            seen["rest"] = launcher_shows(st, DROP_CARD, "at rest")
+            seen["rest"] = launcher_shows(st, LAUNCHER_PAGE, "at rest")
             # 2. A drag held over the launcher, then off it.
             native, on_launcher, off = (fo[0] + 200, fo[1] + 20), (bo[0] + 300, bo[1] + 600), (fo[0] + 200, fo[1] + 60)
             n = len(source_says("source-dragend"))
@@ -37186,13 +37196,12 @@ def scenario_drop_card():
     check(f"{label}: control: every step was reached", seen.get("end") is not None, sorted(seen))
     rest = seen.get("rest") or []
     card = drop_card_of(rest)
-    starts = [i.get("mako") for i in rest if i.get("view") == "launcher" and i.get("mako") in (LAUNCHER_TERMINAL, DROP_CARD)]
-    check(f"{label}: the launcher shows the drop card, read as \"{DROP_CARD_TEXT}\", after Terminal in Start",
-          card.get("visible") is True and DROP_CARD_TEXT in (card.get("name") or "")
-          and starts == [LAUNCHER_TERMINAL, DROP_CARD], (card, starts))
+    cards = [i.get("mako") for i in rest if i.get("view") == "launcher"
+             and i.get("mako") in ("button#terminal", "button#open-file", "button#open-table", "button#new-markdown")]
+    check(f"{label}: the start page shows, with no card", card.get("visible") is True and cards == [], (card, cards))
     check(f"{label}: ... not outlined at rest", card.get("ring") == "none", card.get("ring"))
     held = drop_card_of(seen.get("held"))
-    check(f"{label}: a file dragged over the launcher tells it so, and the card is outlined (solid)",
+    check(f"{label}: a file dragged over the launcher tells it so, and the whole page is outlined (solid)",
           bool(seen.get("over")) and held.get("ring") == "solid", (seen.get("over") and seen["over"]["detail"], held.get("ring")))
     left = drop_card_of(seen.get("after leave"))
     check(f"{label}: the drag leaving the launcher tells it so, and the outline goes",
@@ -47500,6 +47509,7 @@ SCENARIOS = {
     "clipboard": scenario_clipboard,
     "permissions": scenario_permissions,
     "launcher-pair": scenario_launcher_pair,
+    "start-page": scenario_start_page,
     "save-failed": scenario_save_failed,
     "link-menu-download": scenario_link_menu_download,
     "harness-events": scenario_harness_events,
@@ -47513,7 +47523,6 @@ SCENARIOS = {
     "terminal": scenario_terminal,
     "terminal-settings": scenario_terminal_settings,
     "settings-develop": scenario_settings_develop,
-    "launcher-shell": scenario_launcher_shell,
     "older-settings": scenario_older_settings,
     "shell-end": scenario_shell_end,
     "address-after-last-terminal": scenario_address_after_last_terminal,

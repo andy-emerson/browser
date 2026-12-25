@@ -608,43 +608,6 @@ fn only_the_launchers_kind_is_the_launcher() {
 }
 ```
 
-### The launcher's Terminal button
-
-Choosing Terminal makes the launcher a terminal in its own row: the page
-keeps its id, the row keeps its id and place, and the selection and focus
-stay on it; nothing else changes. Choosing again, from what is now a
-terminal, is refused. So is choosing from a web page that has an address,
-from either side of a pair, and from an unknown id, and each leaves the
-rows as they were (D118: nothing turns a page into a terminal). This fails
-if the choice makes a new row or a new id, changes another page, or turns
-anything but the launcher into a terminal.
-
-```rust
-#[test]
-fn choosing_terminal_makes_only_the_launcher_a_terminal_in_its_row() {
-    let mut n = sample();
-    let id = n.new_launcher();
-    let row = n.selected().unwrap().to_string();
-    let before = n.items().to_vec();
-    let written = n.to_toml();
-    assert!(n.choose_terminal(&id));
-    assert_ne!(n.to_toml(), written, "the choice changes what is written, so main saves it");
-    assert_eq!(n.items().len(), before.len());
-    assert_eq!(&n.items()[1..], &before[1..]);
-    let last = n.rows()[0];
-    assert_eq!(last.id, row);
-    assert_eq!(last.pages[0], Page { id: id.clone(), title: String::new(), url: String::new(), kind: Kind::Terminal, zoom: None });
-    assert_eq!(n.selected(), Some(row.as_str()));
-    assert_eq!(focused(&n), Some(id.clone()));
-
-    let after = n.items().to_vec();
-    for other in [id.as_str(), "e1", "e2", "p1", "p2", "nope"] {
-        assert!(!n.choose_terminal(other), "{other}");
-        assert_eq!(n.items(), after.as_slice(), "{other}");
-    }
-}
-```
-
 A page typed on the launcher whose first load fails goes back to being
 the launcher when the user leaves its error page with Back (O7 round 1,
 D174: Back returns to what was there before). `back_to_launcher` makes the
@@ -673,8 +636,7 @@ fn a_page_goes_back_to_the_launcher_in_its_place() {
     let after = n.items().to_vec();
     assert!(!n.back_to_launcher(&id), "already a launcher");
     assert_eq!(n.items(), after.as_slice());
-    let terminal = n.new_launcher();
-    assert!(n.choose_terminal(&terminal));
+    let terminal = n.new_terminal();
     let after_terminal = n.items().to_vec();
     for other in [terminal.as_str(), "nope"] {
         assert!(!n.back_to_launcher(other), "{other}");
@@ -890,7 +852,6 @@ fn a_page_opened_with_no_address_is_not_the_launcher() {
     assert_eq!((born.kind, born.url.as_str()), (Kind::Page, ""));
     assert!(!born.is_launcher());
     let before = n.items().to_vec();
-    assert!(!n.choose_terminal(&id));
     assert!(!n.dropped(&id, &["file:///a.html".to_string()]));
     assert_eq!(n.items(), before.as_slice());
     let text = n.to_toml();
@@ -5446,47 +5407,57 @@ fn a_preview_names_a_drop_or_nothing() {
 
 ### The launcher's messages
 
-The launcher (D118) may say it is `ready`, that the user chose
-`terminal`, or that the user asked for the file picker (`open-file`, W4),
-which names no file. Each parses; with a field beside the type, of another case,
-another view's message, not an object, or over the size limit, it is
-dropped, and the launcher's messages are not accepted from the bar, the
-pane or a terminal. This fails if the launcher can send anything more, or
-another view can send the launcher's.
+The start page (D290) may say it is `ready`, or that its search box was
+pressed (`search`), which names nothing: main gives the address field the
+keyboard, so typed text never crosses the launcher's channel. Each
+parses; with a field beside the type (any field: a search's text, a
+page, a URL), of another case, another view's message, not an object,
+or over the size limit, it is dropped. The cards' messages that went
+with the cards (`terminal`, `open-file`, `open-table`, `new-markdown`)
+are refused, and the launcher's messages are not accepted from the bar,
+the pane or a terminal. The bar's field says only whether it has the
+keyboard (`field-focus`), which the launcher can't say. This fails if
+the launcher can send anything more, or another view can send the
+launcher's.
 
 ```rust
 #[test]
 fn the_launchers_messages_parse_and_nothing_else_does() {
     assert_eq!(parse_launcher(r#"{"type":"ready"}"#), Some(LauncherMessage::Ready {}));
-    assert_eq!(parse_launcher(r#"{"type":"terminal"}"#), Some(LauncherMessage::Terminal {}));
-    assert_eq!(parse_launcher(r#"{"type":"open-file"}"#), Some(LauncherMessage::OpenFile {}));
-    assert_eq!(parse_launcher(r#"{"type":"new-markdown"}"#), Some(LauncherMessage::NewMarkdown {}));
-    assert_eq!(parse_launcher(r#"{"type":"open-table"}"#), Some(LauncherMessage::OpenTable {}));
-    let padded = format!(r#"{{"type":"terminal"{}}}"#, " ".repeat(MAX_MESSAGE_BYTES));
+    assert_eq!(parse_launcher(r#"{"type":"search"}"#), Some(LauncherMessage::Search {}));
+    let padded = format!(r#"{{"type":"search"{}}}"#, " ".repeat(MAX_MESSAGE_BYTES));
     for raw in [
-        r#"{"type":"terminal","page":"e1"}"#,
-        r#"{"type":"terminal","kind":"terminal"}"#,
-        r#"{"type":"Terminal"}"#,
+        r#"{"type":"terminal"}"#,
+        r#"{"type":"open-file"}"#,
+        r#"{"type":"open-table"}"#,
+        r#"{"type":"new-markdown"}"#,
+        r#"{"type":"search","input":"x"}"#,
+        r#"{"type":"search","text":""}"#,
+        r#"{"type":"search","query":"cats"}"#,
+        r#"{"type":"search","url":"https://a.example/"}"#,
+        r#"{"type":"search","page":"e1"}"#,
+        r#"{"type":"Search"}"#,
         r#"{"type":"new"}"#,
         r#"{"type":"navigate","input":"x"}"#,
         r#"{"type":"input","data":"x"}"#,
-        r#"["terminal"]"#,
-        r#""terminal""#,
-        r#"{"type":"terminal","type":"terminal"}"#,
-        r#"{"type":"open-file","path":"/etc/passwd"}"#,
-        r#"{"type":"open-file","url":"file:///etc/passwd"}"#,
-        r#"{"type":"new-markdown","url":"mako-new:1"}"#,
-        r#"{"type":"new-markdown","text":"x"}"#,
-        r#"{"type":"open-table","path":"/etc/passwd"}"#,
+        r#"["search"]"#,
+        r#""search""#,
+        r#"{"type":"search","type":"search"}"#,
         padded.as_str(),
     ] {
         assert_eq!(parse_launcher(raw), None, "{raw:.60}");
     }
-    assert_eq!(parse_launcher(&format!(r#"{{"type":"terminal"}}{}"#, " ".repeat(MAX_MESSAGE_BYTES - 19))), Some(LauncherMessage::Terminal {}),
+    assert_eq!(parse_launcher(&format!(r#"{{"type":"search"}}{}"#, " ".repeat(MAX_MESSAGE_BYTES - 17))), Some(LauncherMessage::Search {}),
         "control: at the limit, it is read");
-    assert_eq!(parse(r#"{"type":"terminal"}"#), None, "the bar can't send the launcher's message");
-    assert_eq!(parse_pane(r#"{"type":"terminal"}"#), None, "the pane can't send the launcher's message");
-    assert_eq!(parse_terminal(r#"{"type":"terminal"}"#), None, "a terminal can't send the launcher's message");
+    assert_eq!(parse(r#"{"type":"search"}"#), None, "the bar can't send the launcher's message");
+    assert_eq!(parse_pane(r#"{"type":"search"}"#), None, "the pane can't send the launcher's message");
+    assert_eq!(parse_terminal(r#"{"type":"search"}"#), None, "a terminal can't send the launcher's message");
+    assert_eq!(parse(r#"{"type":"field-focus","focused":true}"#), Some(ChromeMessage::FieldFocus { focused: true }));
+    assert_eq!(parse(r#"{"type":"field-focus","focused":false}"#), Some(ChromeMessage::FieldFocus { focused: false }));
+    for raw in [r#"{"type":"field-focus"}"#, r#"{"type":"field-focus","focused":1}"#, r#"{"type":"field-focus","focused":true,"input":"x"}"#] {
+        assert_eq!(parse(raw), None, "{raw}: the bar's field says only whether it is focused");
+    }
+    assert_eq!(parse_launcher(r#"{"type":"field-focus","focused":true}"#), None, "the start page can't say the field's focus");
 }
 ```
 
@@ -6309,7 +6280,7 @@ fn the_outline_the_pane_and_the_bar_follow_the_focus() {
             let row = ui.rows.rows().iter().find(|r| r.pages.iter().any(|p| p.id == launcher_page)).unwrap().id.clone();
             assert!(ui.rows.select_page(&row, &launcher_page));
         })),
-        ("launcher to terminal", Box::new(move |ui| assert!(ui.rows.choose_terminal(&launcher)))),
+        ("a terminal", Box::new(|ui| drop(ui.rows.new_terminal()))),
         ("pill a3", Box::new(|ui| assert!(ui.rows.select_page("t1", "a3")))),
     ];
     for (name, op) in ops {
@@ -8395,9 +8366,10 @@ fn random_op(n: &mut Navigator, rng: &mut Lcg) {
         }
         1 => n.click(rng.place()),
         2 => {
-            let id = n.new_launcher();
             if rng.below(2) == 0 {
-                n.choose_terminal(&id);
+                n.new_terminal();
+            } else {
+                n.new_launcher();
             }
         }
         3 => {
@@ -8466,8 +8438,7 @@ fn hand_made_rows_survive_the_file() {
     let mut launcher = Navigator::new();
     launcher.new_launcher();
     let mut terminal = Navigator::new();
-    let id = terminal.new_launcher();
-    assert!(terminal.choose_terminal(&id));
+    terminal.new_terminal();
     for n in [file_sample(), Navigator::new(), launcher, terminal] {
         let again = reload(&n);
         assert_eq!(held(&again), held(&n));
@@ -15478,19 +15449,6 @@ fn the_toggle_stars_the_focused_page_with_its_own_title() {
 }
 ```
 
-The launcher's Terminal card names the shell by its program's file name.
-This fails if the path is shown, or a bare name is lost.
-
-```rust
-#[test]
-fn a_shell_is_named_by_its_programs_file_name() {
-    assert_eq!(shell_shown("/bin/zsh"), "zsh");
-    assert_eq!(shell_shown("/usr/local/bin/fish"), "fish");
-    assert_eq!(shell_shown("bash"), "bash");
-    assert_eq!(shell_shown(""), "");
-}
-```
-
 A launcher's ask is done only for an address in the list
 (`Ui::favorite_asked`): opening one answers it, removing one takes it
 off; an address not in the list, though well formed (it passed
@@ -15508,17 +15466,15 @@ fn a_launcher_acts_only_on_a_favorite_in_the_list() {
     assert_eq!(ui.favorite_asked(&open("https://b.example/")), None);
     assert_eq!(ui.favorite_asked(&remove("https://b.example/")), None);
     assert_eq!(one_page(&ui.favorites).len(), 1, "nothing removed");
-    assert_eq!(ui.favorite_asked(&LauncherMessage::Terminal {}), None);
+    assert_eq!(ui.favorite_asked(&LauncherMessage::Search {}), None);
     assert_eq!(ui.favorite_asked(&open("https://a.example/")), Some(Asked::Open(vec!["https://a.example/".into()])));
-    let state = ui.launcher("zsh", "~");
-    assert_eq!(state.shell, "zsh");
-    assert_eq!(state.folder, "~");
+    let state = ui.launcher();
     assert_eq!(state.favorites.items.len(), 1);
     assert_eq!(state.favorites.items[0].urls, ["https://a.example/"]);
     assert!(state.favorites.sections.is_empty());
     assert_eq!(ui.favorite_asked(&remove("https://a.example/")), Some(Asked::Removed));
     assert!(one_page(&ui.favorites).is_empty());
-    assert!(ui.launcher("zsh", "~").favorites.items.is_empty(), "empty only when none");
+    assert!(ui.launcher().favorites.items.is_empty(), "empty only when none");
     assert_eq!(ui.favorite_asked(&open("https://a.example/")), None, "gone, so not opened");
 }
 ```
@@ -15536,7 +15492,7 @@ favorite remains.
 #[test]
 fn the_launcher_lists_every_favorite_with_its_sections() {
     let mut ui = sample_ui();
-    assert!(ui.launcher("zsh", "~").favorites.items.is_empty(), "empty only when none");
+    assert!(ui.launcher().favorites.items.is_empty(), "empty only when none");
     let (a, b, c) = ("https://a.example/", "https://b.example/x", "https://c.example/");
     ui.favorites.add(a, "A");
     assert_eq!(ui.favorites.toggle_lane(&[(a.into(), "A".into()), (b.into(), "Bee".into())]), Some(true));
@@ -15545,7 +15501,7 @@ fn the_launcher_lists_every_favorite_with_its_sections() {
     assert!(ui.favorites.move_entry(&[a.into(), b.into()], Some(&work), 0));
     ui.favorites.new_section(3, "Later");
     assert!(ui.favorites.set_collapsed(&work, true), "collapsed, and still listed");
-    let state = ui.launcher("fish", "/tmp");
+    let state = ui.launcher();
     assert_eq!(state.favorites.filter, "");
     assert_eq!(state.favorites.total, 3, "the lane counts");
     assert!(one_page(&ui.favorites).len() < state.favorites.items.len(), "lanes are not the star's one-page list");
@@ -15561,9 +15517,9 @@ fn the_launcher_lists_every_favorite_with_its_sections() {
     assert_eq!(ui.favorite_asked(&open), Some(Asked::Open(vec![a.into(), b.into()])));
     assert_eq!(ui.favorite_asked(&LauncherMessage::OpenFavorite { url: b.into() }), None, "a page of the lane is not the lane");
     assert_eq!(ui.favorite_asked(&LauncherMessage::RemoveLane { urls: vec![a.into(), b.into()] }), Some(Asked::Removed));
-    assert_eq!(ui.launcher("fish", "/tmp").favorites.items.len(), 2, "the lane is gone; the pages remain");
+    assert_eq!(ui.launcher().favorites.items.len(), 2, "the lane is gone; the pages remain");
     assert!(ui.favorites.remove(a) && ui.favorites.remove(c));
-    let left = ui.launcher("fish", "/tmp").favorites;
+    let left = ui.launcher().favorites;
     assert!(left.items.is_empty(), "empty only when no favorite remains");
     assert_eq!(left.sections.len(), 2, "the empty sections stay, in order");
 }

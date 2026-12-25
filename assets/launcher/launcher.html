@@ -4,23 +4,19 @@
 <meta charset="utf-8">
 <title>New</title>
 <style>
-/* The launcher's greys (D118, M6 T17; the colour rule: greys only). From
+/* The start page's greys (D118, D290; the colour rule: greys only). From
    the bar (assets/chrome/index.html), the same values in both schemes:
    --bg, --line, --text, --muted, --hover and --focus, and in the light
-   --page, which is the bar's field (white). From the terminal
-   (assets/terminal/terminal.html): --screen and --screen-text, its ground
-   and text, the same in both schemes, as the terminal is. The launcher's
-   own: --quiet (a favorite's initial and its remove control, lighter than
-   --muted), --strip (the bar's strip on a favorite's face), --dash (the
-   empty list's dashed outline), and in the dark --page, a grey lighter
-   than the launcher's ground rather than the bar's darker field, so a
-   page and the terminal, darkest of all, are told apart. */
+   --page, which is the bar's field (white). The start page's own: --quiet
+   (a favorite's initial and its remove control, lighter than --muted),
+   --strip (the bar's strip on a favorite's face), --dash (the empty
+   list's dashed outline), and in the dark --page, a grey lighter than the
+   page's ground rather than the bar's darker field. */
 /* The engine's own drawing (a scroll bar, a control) in the scheme too. */
 :root { color-scheme: light dark; }
 :root {
   --bg: #f4f4f4; --line: #dcdcdc; --text: #1e1e1e; --muted: #5f5f5f; --quiet: #8a8a8a; --hover: #e6e6e6;
   --page: #ffffff; --strip: #ececec; --dash: #c2c2c2; --focus: #5e5e5e;
-  --screen: #181818; --screen-text: #dadada;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -35,15 +31,30 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); c
    One column, its content left-aligned, as wide as a wide screen's lane
    needs and no wider: the cards fill it in as many columns as fit. */
 main { height: 100%; overflow-y: auto; padding: 40px clamp(16px, 5vw, 56px) 56px; }
+/* While a drag the start page would take is over it, the whole page is
+   outlined, inside its edges. The page never sees the drag (D118): Rust
+   says so (window.mako.dragging). */
+main.over { outline: 2px solid var(--focus); outline-offset: -4px; border-radius: 10px; background: var(--hover); }
 .column { max-width: 1180px; margin: 0 auto; }
-h1 { margin: 0; font-size: 22px; line-height: 1.2; font-weight: 600; letter-spacing: -0.01em; }
-.lede { margin: 6px 0 0; color: var(--muted); }
+/* The search box (D290) looks like a field and is a button: a press
+   gives the bar's address field the keyboard, so typing goes there, to
+   the address field's engine and suggestions. While the field has the
+   keyboard Rust says so (window.mako.field), and the box shows a caret,
+   still, and a focused outline, as a field being typed in does. */
+.search { display: flex; align-items: center; gap: 10px; width: 100%; max-width: 640px; height: 44px; margin: 0 auto;
+  padding: 0 16px; border: 1px solid var(--line); border-radius: 22px; background: var(--page); color: var(--muted);
+  font: inherit; text-align: left; cursor: text; }
+.search:hover { border-color: var(--quiet); }
+.search:focus-visible, .search.field { outline: 2px solid var(--focus); outline-offset: 1px; }
+.search svg { flex: none; width: 16px; height: 16px; }
+.search .caret { display: none; flex: none; width: 1.5px; height: 1.2em; margin-right: -9px; background: var(--text); }
+.search.field .caret { display: block; }
+.search .placeholder { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 h2 { margin: 36px 0 12px; font-size: 15px; font-weight: 600; }
 /* A Favorites section, smaller than the section it sits in, in the same grey as a card's detail. */
 h3 { margin: 16px 0 8px; font-size: 12px; font-weight: 600; color: var(--muted); }
 svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-/* A section's cards: as many columns as fit, every card the same width in
-   both sections, so a favorite sits under Terminal as Terminal's equal.
+/* A section's cards: as many columns as fit, every card the same width.
    The list reaches out by a card's padding, so the faces line up with the
    headings. */
 .cards { list-style: none; margin: 0 -6px; padding: 0; display: grid; gap: 12px 4px;
@@ -65,42 +76,6 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .name { display: block; width: 100%; min-width: 0; margin: 8px 2px 0; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .detail { display: block; width: 100%; min-width: 0; margin: 1px 2px 0; font-size: 12px; color: var(--muted);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* Terminal's face is a terminal: its ground, its font, the folder the
-   shell starts in and a block cursor, still (no blinking: nothing here
-   moves by itself). It is the one dark thing on a light launcher. */
-.screen { background: var(--screen); color: var(--screen-text); padding: 10px 12px; box-shadow: inset 0 0 0 1px var(--line);
-  font: 13px/1.4 ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace; }
-.screen .cursor { display: inline-block; width: 0.6em; height: 1.15em; margin-left: 0.4em; vertical-align: -0.2em;
-  background: var(--screen-text); }
-/* New Markdown's face (W5) is a page, as a favorite's is, holding a
-   document's first lines: a heading's bar and three of text, in greys. */
-.doc { display: flex; flex-direction: column; gap: 5px; padding: 22px 14px 10px; }
-.doc span { display: block; height: 4px; border-radius: 2px; background: var(--line); }
-.doc .h { width: 45%; height: 6px; margin-bottom: 3px; background: var(--quiet); }
-.doc .short { width: 60%; }
-/* The drop card's face (W4) is the launcher's own mark, the empty list's
-   dashed outline, around a file and what the card is for. The text wraps
-   inside the face, so it is read whole in the narrowest column. */
-.drop { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 8px 12px;
-  border: 1.5px dashed var(--dash); color: var(--muted); font-size: 12px; line-height: 1.3; text-align: center; }
-.drop svg { flex: none; width: 20px; height: 20px; }
-/* The Table card's face (W6) is a sheet: a page's ground ruled in the
-   lines' grey, with the strip over it a header row, as the grid it opens
-   is laid out. The rules are drawn in the content box, below the strip
-   (padding-top 11px, where the strip's bottom line is) and above the
-   face's own bottom line (padding-bottom 1px), so its five rows fill it
-   whole, with no part-row at the bottom whatever the card's width. The
-   strip is ruled in the same four columns, at the same places. */
-.sheet { padding: 11px 0 1px; background-color: var(--page); box-shadow: inset 0 0 0 1px var(--line);
-  background-image: linear-gradient(var(--line) 1px, transparent 1px), linear-gradient(90deg, var(--line) 1px, transparent 1px);
-  background-origin: content-box; background-clip: content-box; background-size: 25% 20%; background-position: -1px 0; }
-.sheet::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 12px;
-  background: linear-gradient(90deg, var(--line) 1px, transparent 1px) -1px 0 / 25% 100% repeat-x, var(--strip);
-  border-bottom: 1px solid var(--line); }
-/* While a drag the launcher would take is over it, the drop card is
-   outlined, as the keyboard's focus outlines a card, on the hover grey.
-   The page never sees the drag (D118): Rust says so (window.mako.dragging). */
-.card.over { background: var(--hover); outline: 2px solid var(--focus); outline-offset: 2px; }
 /* A favorite's face is a page: the page's ground under a strip that
    stands for the bar, with the site's first letter, grey, at its middle
    (an initial: Mako fetches no site icons, D170 reopened). */
@@ -132,47 +107,13 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 </style>
 </head>
 <body>
-<main>
+<main id="start">
   <div class="column">
-    <h1>New</h1>
-    <p class="lede">Type an address in the bar above, or start something here.</p>
-
-    <section aria-labelledby="start-heading">
-      <h2 id="start-heading">Start</h2>
-      <ul class="cards" aria-labelledby="start-heading">
-        <li>
-          <button id="terminal" class="card" type="button">
-            <span class="face screen" aria-hidden="true"><span id="terminal-face"></span><span class="cursor"></span></span>
-            <span class="name">Terminal</span>
-            <span class="detail" id="terminal-detail">Your shell</span>
-          </button>
-        </li>
-        <li>
-          <button id="new-markdown" class="card" type="button">
-            <span class="face site doc" aria-hidden="true"><span class="h"></span><span></span><span></span><span class="short"></span></span>
-            <span class="name">New Markdown</span>
-            <span class="detail">An empty document</span>
-          </button>
-        </li>
-        <li>
-          <button id="open-file" class="card" type="button">
-            <span class="face drop">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M12 11v6M9 14l3 3 3-3"/></svg>
-              <span>Drop a file here to open it</span>
-            </span>
-            <span class="name">Open File…</span>
-            <span class="detail">From this computer</span>
-          </button>
-        </li>
-        <li>
-          <button id="open-table" class="card" type="button">
-            <span class="face sheet" aria-hidden="true"></span>
-            <span class="name">Table</span>
-            <span class="detail">CSV, TSV, Parquet or Arrow</span>
-          </button>
-        </li>
-      </ul>
-    </section>
+    <button id="search" class="search" type="button" aria-label="Search or enter address">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>
+      <span class="caret" aria-hidden="true"></span>
+      <span class="placeholder">Search or enter address</span>
+    </button>
 
     <section aria-labelledby="favorites-heading">
       <h2 id="favorites-heading">Favorites</h2>
@@ -188,16 +129,10 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 "use strict";
 (() => {
   const send = (msg) => window.ipc.postMessage(JSON.stringify(msg));
-  // Choosing makes that thing in this row (D118): Rust replaces this view.
-  document.getElementById("terminal").addEventListener("click", () => send({ type: "terminal" }));
-  // New Markdown (W5): Rust makes the new document, "Untitled", in Edit.
-  document.getElementById("new-markdown").addEventListener("click", () => send({ type: "new-markdown" }));
-  // The drop card (W4): a click asks Rust for the system's file picker; the
-  // file comes from the picker, never through this page.
-  const openFile = document.getElementById("open-file");
-  openFile.addEventListener("click", () => send({ type: "open-file" }));
-  // The Table card (W6): the same picker, Open File…'s.
-  document.getElementById("open-table").addEventListener("click", () => send({ type: "open-table" }));
+  // The search box (D290): a press asks Rust for the address field; what
+  // is typed then goes to the field, never through this page.
+  const search = document.getElementById("search");
+  search.addEventListener("click", () => send({ type: "search" }));
 
   const el = (tag, className, text) => {
     const e = document.createElement(tag);
@@ -250,14 +185,6 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
     return path === "/" ? { name: host, detail: u.origin, from: host } : { name: path, detail: host, from: host };
   };
   const initial = (text) => (text.match(/[\p{L}\p{N}]/u) || [""])[0].toUpperCase();
-
-  // Terminal's card names the shell and the folder it starts in, as Rust
-  // sends them (`ui::LauncherState`): "zsh in ~".
-  function showTerminal(shell, folder) {
-    document.getElementById("terminal-face").textContent = folder;
-    document.getElementById("terminal-detail").textContent =
-      shell && folder ? `${shell} in ${folder}` : shell || folder || "Your shell";
-  }
 
   // The favorites, as Rust sends them (the Favorites tab's list, with no
   // filter): only shown, set as text, never trusted back. Each names its
@@ -343,13 +270,16 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   }
   window.mako = {
     update(state) {
-      showTerminal(state.shell || "", state.folder || "");
       showFavorites(state.favorites);
     },
-    // Whether a drag the launcher would take is over it, as Rust is told
+    // Whether the bar's address field has the keyboard.
+    field(on) {
+      search.classList.toggle("field", on === true);
+    },
+    // Whether a drag the start page would take is over it, as Rust is told
     // natively (the drop itself goes to Rust, never here).
     dragging(on) {
-      openFile.classList.toggle("over", on === true);
+      document.getElementById("start").classList.toggle("over", on === true);
     },
   };
 

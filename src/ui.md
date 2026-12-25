@@ -980,26 +980,19 @@ impl Navigator {
 }
 ```
 
-### New, the launcher's choice, and a typed URL
+### New, Open Terminal and a typed URL
 
-New adds a launcher row (D118). A typed URL with a row selected replaces the
-focused page with a web page of that URL, keeping its id so its view and its
-place stay, and with an empty title until the engine reports one. Typed over the launcher, that makes the
-launcher's row the page typed. With nothing selected it adds a page
-row. Both add a single row the same way (`push`): a loose row first in the
-list, before any section (D217), selected and focused, and return its page's id. `typed` returns the id of
-the page the URL went to, so main knows which view to load it in. The page's id is
-taken first, then the row's.
-
-`new_terminal` is Open Terminal (D289): it adds a row holding a terminal,
-placed and selected as New's launcher row is, and returns its page's id;
-the terminal's shell starts when main builds its view.
-
-`choose_terminal` is the launcher's Terminal button: it makes the launcher
-`id` a terminal, keeping its id and its place. Only the launcher can be
-chosen from; any other page, a web page that has an address or a terminal,
-is left as it is and the call reports false, so nothing turns a page into a
-terminal (D118).
+New adds a launcher row (D118), and Open Terminal a terminal's
+(`new_terminal`, D289; its shell starts when main builds its view). A
+typed URL with a row selected replaces the focused page with a web page
+of that URL, keeping its id so its view and its place stay, and with an
+empty title until the engine reports one. Typed over the launcher, that
+makes the launcher's row the page typed. With nothing selected it adds a
+page row. All three add a single row the same way (`push`): a loose row
+first in the list, before any section (D217), selected and focused, and
+return its page's id. `typed` returns the id of the page the URL went
+to, so main knows which view to load it in. The page's id is taken
+first, then the row's.
 
 `back_to_launcher` is the way back: a web page typed on the launcher whose
 first load failed is the launcher again when the user leaves its error
@@ -1015,16 +1008,6 @@ impl Navigator {
 
     pub fn new_terminal(&mut self) -> String {
         self.push(Kind::Terminal, "")
-    }
-
-    pub fn choose_terminal(&mut self, id: &str) -> bool {
-        match self.page_mut(id) {
-            Some(p) if p.is_launcher() => {
-                *p = Page { id: p.id.clone(), title: String::new(), url: String::new(), kind: Kind::Terminal, zoom: None };
-                true
-            }
-            _ => false,
-        }
     }
 
     pub fn back_to_launcher(&mut self, id: &str) -> bool {
@@ -3007,7 +2990,10 @@ reading the visible text, which has lost the scheme (a `file:` address
 would read as a search, `http://` as `https://`). Rust opens the row
 only when that text is still the query and the completion it holds;
 otherwise the text goes as `navigate` would. Any other Return opens the
-field's text as `navigate`.
+field's text as `navigate`. The field says whether it holds the
+keyboard (`field-focus`, `focused`: the field focused in a bar that has
+the keyboard), each time that changes, so the start page's search box
+can show it (D290; `main.md`, "The launcher's messages").
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -3036,6 +3022,7 @@ pub enum ChromeMessage {
     SuggestMove { by: i64 },
     SuggestOpen { input: String },
     SuggestAccept { input: String },
+    FieldFocus { focused: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -3230,31 +3217,25 @@ impl PaneMessage {
 }
 ```
 
-The launcher (D118) may say it has loaded (`ready`), or that the user chose
-`terminal`, which makes its row a terminal. It names no page: main knows
-which launcher sent the message from the view it came through, so the
-launcher can't name another page to turn into a terminal. From its list
+The launcher, the start page (D118, D290), may say it has loaded
+(`ready`), or that its search box was pressed (`search`), which names
+nothing: main gives the bar's address field the keyboard, so what the
+user types goes to the field and never crosses this channel. It names
+no page: main knows which launcher sent the message from the view it
+came through. From its list
 of favorites (M6 T16) it may ask to open one or to remove one. A page
 is named by its address (`open-favorite`, `remove-favorite`, `url`). A
 lane is named by its pages' addresses in order (`open-lane`,
 `remove-lane`, `urls`). The two shapes stay apart from the pane's,
 which names every favorite by `urls`. Main acts on either only if that
-favorite is in the list. Its drop card and its Table card may ask for
-Open File… (`open-file`, `open-table`, the same); like `terminal`
-neither names anything, and the file comes from the system's picker,
-never from the page. Its New Markdown card asks for New Document
-(`new-markdown`), which names nothing either: main makes the document
-and its address.
+favorite is in the list.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum LauncherMessage {
     Ready {},
-    Terminal {},
-    OpenFile {},
-    NewMarkdown {},
-    OpenTable {},
+    Search {},
     OpenFavorite { url: String },
     RemoveFavorite { url: String },
     OpenLane { urls: Vec<String> },
@@ -3539,9 +3520,7 @@ pub fn parse_launcher(raw: &str) -> Option<LauncherMessage> {
         LauncherMessage::OpenLane { urls } | LauncherMessage::RemoveLane { urls } => {
             (favorite_urls(urls) && urls.len() >= 2).then_some(message)
         }
-        LauncherMessage::Ready {} | LauncherMessage::Terminal {} | LauncherMessage::OpenFile {} | LauncherMessage::OpenTable {} | LauncherMessage::NewMarkdown {} => {
-            Some(message)
-        }
+        LauncherMessage::Ready {} | LauncherMessage::Search {} => Some(message),
     }
 }
 ```
@@ -11056,12 +11035,8 @@ list with no filter (`favorites_listed`): every favorite, a lane as one
 item of its pages, in the list's order, and the sections in that order,
 each with `at`, the index in `items` where its favorites start. A
 collapsed section is still sent with its favorites, so the launcher can
-show every one; it draws no icons (initials stand for pages). For its
-Terminal card, the shell a new terminal would run (`shell`, its
-program's name: the Shell setting's when it is set and runnable)
-and the folder it starts in (`folder`, as the bar shows a terminal's,
-`folder_shown`), both main's to find (`main.md`, `push_launcher`). It
-only shows them: what it may ask is `open-favorite` and
+show every one; it draws no icons (initials stand for pages). It only
+shows them: what it may ask is `open-favorite` and
 `remove-favorite` for a page, and `open-lane` and `remove-lane` for a
 lane (under "The messages from the trusted views").
 
@@ -11069,22 +11044,12 @@ lane (under "The messages from the trusted views").
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LauncherState {
     pub favorites: PaneFavorites,
-    pub shell: String,
-    pub folder: String,
 }
 
 impl Ui {
-    pub fn launcher(&self, shell: &str, folder: &str) -> LauncherState {
-        LauncherState { favorites: favorites_listed(&self.favorites, ""), shell: shell.to_string(), folder: folder.to_string() }
+    pub fn launcher(&self) -> LauncherState {
+        LauncherState { favorites: favorites_listed(&self.favorites, "") }
     }
-}
-```
-
-A shell is named by its program's file name: `/bin/zsh` is `zsh`.
-
-```rust
-pub fn shell_shown(program: &str) -> String {
-    std::path::Path::new(program).file_name().map_or_else(|| program.to_string(), |n| n.to_string_lossy().into_owned())
 }
 ```
 
