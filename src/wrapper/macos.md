@@ -2866,7 +2866,15 @@ same guards:
 
 Unlike Linux's, the setting is a page's, so main sets it on each web
 page (`set_view_caches_disabled`), and `set_caches_disabled`, the
-engine's own, does nothing here. Unchecked on a Mac: all of it, written
+engine's own, does nothing here. The page reference is typed as WebKit
+declares it, a pointer to the opaque `struct OpaqueWKPage`
+(`OpaqueWKPage`, a type with no values, only ever behind a pointer;
+encoded as objc2's own crates encode an opaque CoreFoundation
+reference), so objc2's checks of a message's types in a
+debug build accept the selector's answer; a `*const c_void` would be
+refused there (objc2 compares `^v` with the method's
+`^{OpaqueWKPage=}` and panics, unless its `relax-void-encoding` feature
+is on, which Mako doesn't turn on). Unchecked on a Mac: all of it, written
 from WebKit's changelog of r198476; that the function and the selector
 are still in the macOS that runs it (if not, the item is greyed); that
 a reload then asks the server for every resource.
@@ -2876,7 +2884,14 @@ pub fn can_disable_caches() -> bool {
     caching_switch().is_some() && unsafe { msg_send![objc2::class!(WKWebView), instancesRespondToSelector: sel!(_pageRefForTransitionToWKWebView)] }
 }
 
-type CachingSwitch = unsafe extern "C" fn(*const c_void, bool);
+type CachingSwitch = unsafe extern "C" fn(*const OpaqueWKPage, bool);
+
+enum OpaqueWKPage {}
+
+unsafe impl objc2::encode::RefEncode for OpaqueWKPage {
+    const ENCODING_REF: objc2::encode::Encoding =
+        objc2::encode::Encoding::Pointer(&objc2::encode::Encoding::Struct("OpaqueWKPage", &[]));
+}
 
 fn caching_switch() -> Option<CachingSwitch> {
     static SWITCH: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
@@ -2894,7 +2909,7 @@ pub fn set_view_caches_disabled(view: &WebView, off: bool) {
         if !webview.respondsToSelector(sel!(_pageRefForTransitionToWKWebView)) {
             return;
         }
-        let page: *const c_void = msg_send![&*webview, _pageRefForTransitionToWKWebView];
+        let page: *const OpaqueWKPage = msg_send![&*webview, _pageRefForTransitionToWKWebView];
         if !page.is_null() {
             switch(page, off);
         }
@@ -2920,8 +2935,6 @@ pub fn clear_view_caches(view: &WebView, done: impl FnOnce(Result<(), String>) +
         store.removeDataOfTypes_modifiedSince_completionHandler(&types, &NSDate::distantPast(), &block);
     }
 }
-
-pub fn set_caches_disabled(_off: bool) {}
 ```
 
 ### The user agent
