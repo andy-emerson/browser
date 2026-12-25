@@ -13989,9 +13989,13 @@ def scenario_pane_ui():
         a = times.get(name)
         b = next((times[n] for n in order[i + 1:] if n in times), None)
         # New is the bar's (M5 T13): its message is the bar's, and the pane sends none.
+        # The bar also says its address field took the keyboard as New gave
+        # it (FieldFocus, a report of the field's state for the start page's
+        # search box, not a command): left out, as the other checks of what a
+        # bar action sends leave it, so "nothing else" is no other command.
         source = "chrome-message" if name == "new" else "pane-message"
         got = unpressed([e["detail"]["message"] for e in ev if e["event"] == source and a is not None
-                         and e["t"] >= a and (b is None or e["t"] < b)])
+                         and e["t"] >= a and (b is None or e["t"] < b) and not e["detail"]["message"].startswith("FieldFocus")])
         check(f"pane ui: {name} sends {msg}", msg in got, got)
         check(f"pane ui: {name} sends nothing else", a is not None and got == [msg], got)
         if name == "new":
@@ -19630,8 +19634,13 @@ def scenario_fullscreen_restore():
         pid = shell_pid(pf)
         xdo("mousemove", "--window", wid, str(arranged_at(b, 0)[0] + 100), str(arranged_at(b, 0)[1] + 200))
         seen["wins_before"] = top_windows()
-        seen["shot_before"] = shows(lambda: window_shot(wid, "fs-layout-before"), lambda sh: "page" in ocr(sh),
-                                    "the pair on screen, the page's word read")
+        # The bar must be drawn too, its address read, before this is the
+        # look to come back to: the pair can be on screen while the bar's
+        # page is still to paint its first state (seen under load: the bar
+        # blank in the "before", drawn in the "after", 0.0056 of pixels).
+        seen["shot_before"] = shows(lambda: window_shot(wid, "fs-layout-before"),
+                                    lambda sh: (lambda o: "page" in o and "public.test" in o)(ocr(sh)),
+                                    "the pair and the bar on screen, the page's word and the address read")
         seen["t_click"] = time.time()
         xdo("click", "1")
         wait_server(lambda p: p.startswith("/report/fs-state?in=1"), "the page in full screen", after=seen["t_click"])
