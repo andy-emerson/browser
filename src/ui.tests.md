@@ -12469,9 +12469,10 @@ menu has no Develop submenu and none of them runs (`menu_applies`, which
 main asks before it acts on one). With it on, the three inspector items
 are for a web page only (D220), so on the launcher, a terminal, a
 Markdown page, a table file's grid, a JSON page in the grid and an error
-page they are greyed on the Mac and left out of the ☰ menu; Empty and
-Disable Caches, the User Agent's seven and Open Terminal are for every
-kind and apply. New Document and Open File… always apply, the setting
+page they are greyed on the Mac and left out of the ☰ menu, and so are
+the User Agent's seven, whose ☰ submenu is then left out with them, and
+whose mark there is Default's whatever the page chose; Empty and Disable
+Caches and Open Terminal are for every kind and apply. New Document and Open File… always apply, the setting
 either way. Disable Caches and the User Agent's items carry a mark,
 Default the one checked; no other item has one. This fails if a Develop
 item shows or runs while the menu is off, an inspector item applies to
@@ -12601,15 +12602,24 @@ fn the_develop_menus_items_follow_the_setting_and_the_viewer() {
             let mut ui = sample_ui();
             ui.set_settings(super::Settings { develop: on, ..ui.settings.clone() });
             show(&mut ui);
+            if let Some(id) = ui.rows.focused_page().map(|p| p.id.clone()) {
+                ui.agents.insert(id, super::UserAgent::Chrome);
+            }
+            for system in [System::Linux, System::Mac] {
+                let marked: Vec<Command> =
+                    ui.menu_items(system).into_iter().filter(|i| i.checked == Some(true) && matches!(i.command, UserAgent(_))).map(|i| i.command).collect();
+                assert_eq!(marked, [UserAgent(super::UserAgent::Default)], "{what}: a page's old agent isn't shown off a web page");
+            }
             for system in [System::Linux, System::Mac] {
                 for &c in &develop {
-                    let want = on && !inspect.contains(&c);
+                    let want = on && !c.for_web_pages();
                     assert_eq!(state(&ui, system, c), (want, want), "{what}, Develop {on}, {system:?}: {c:?}");
+                    assert_eq!(c.for_web_pages(), inspect.contains(&c) || matches!(c, UserAgent(_)), "{c:?}");
                 }
             }
             let (subs, _) = ui.button_menu(System::Linux);
             let shown: Vec<&str> = subs.iter().filter(|s| s.title == "Develop").flat_map(|s| s.groups.concat()).map(|e| e.submenu.unwrap_or(e.command)).collect();
-            let want: Vec<&str> = if on { vec!["empty-caches", "disable-caches", USER_AGENT_MENU, "open-terminal"] } else { vec![] };
+            let want: Vec<&str> = if on { vec!["empty-caches", "disable-caches", "open-terminal"] } else { vec![] };
             assert_eq!(shown, want, "{what}, Develop {on}: the ☰ menu's Develop");
         }
     }

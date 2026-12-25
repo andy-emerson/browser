@@ -44,7 +44,8 @@ platform (D49). Each platform's document takes these in this order:
   shown (`show_inspector`, D293, D294), and the main resource's bytes
   read for Show Page Source (`page_source`); and each view's own store's
   caches cleared (`clear_view_caches`) and the caches turned off and on
-  (`set_caches_disabled`, where `CAN_DISABLE_CACHES`, Linux; D295); and
+  for the whole engine (`set_caches_disabled`, where
+  `CAN_DISABLE_CACHES`, Linux; D295); and
   a page's user agent set (`set_user_agent`, D295);
 - a page **closing its window** (`window.close()`), reported so that the
   page goes with it (D113);

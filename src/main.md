@@ -509,9 +509,7 @@ can't be reached. So what building a content view takes is kept apart, in
 - `develop`, whether Show Develop menu is on (D289), kept the same as the
   settings' by `change_settings`, so every content view, a new page's
   too, is made with the engine's developer extras as it says ("The
-  Develop menu"), and `caches_off`, whether Disable Caches is on (D295;
-  the same as the UI's `caches_off`), so every such view's store follows
-  it.
+  Develop menu").
 
 A copy shares all of these.
 
@@ -532,7 +530,6 @@ struct Maker {
     stores: Rc<RefCell<Vec<std::rc::Weak<Store>>>>,
     governing: Rc<RefCell<HashMap<String, std::rc::Weak<Store>>>>,
     develop: Rc<std::cell::Cell<bool>>,
-    caches_off: Rc<std::cell::Cell<bool>>,
 }
 ```
 
@@ -1025,7 +1022,6 @@ impl Browser {
             stores: Rc::default(),
             governing: Rc::default(),
             develop: Rc::new(std::cell::Cell::new(ui.settings.develop)),
-            caches_off: Rc::default(),
         };
         if let Err(e) = maker.saved.forget_old_icons() {
             eprintln!("the old saved icons couldn't be deleted: {e}");
@@ -4557,6 +4553,9 @@ impl Browser {
         }
         if command.develop() && !self.ui.menu_applies(ui::SYSTEM, command) {
             testlog::event!("command-inert", { "command": command.name(), "develop": self.ui.settings.develop });
+            if command.marked() {
+                self.show_menus();
+            }
             return;
         }
         match command {
@@ -4962,17 +4961,20 @@ loads nothing they would judge.
 **Empty Caches** (D295) clears the disk and memory caches of every
 store: the saved store trusted pages share, as Clear Browsing Data…'s
 cache choice clears it (`clear_web_data`, "Clearing what trusted mode
-keeps"), and each running web page's own (`wrapper::clear_view_caches`:
-an untrusted page's store is its view's, D46). A page with no running
-view has no store to clear. It is logged as `caches-emptied` once every
+keeps"), and each running view's own (`wrapper::clear_view_caches`): a
+web page's (an untrusted page's store is its view's, D46), a Markdown
+page's preview's and a page's source's, each incognito. A page with no
+running view has no store to clear. What WebKit hasn't yet written to
+the saved store's disk cache when it clears isn't cleared (a known
+limit of WebKit's, `linux.md`, "Caches"). It is logged as `caches-emptied` once every
 store has answered, with how many and whether all went well.
 
 **Disable Caches** (D295) is for the whole browser until quit, never
 saved: `disable_caches` keeps it (the UI's `caches_off`, which the menus'
-mark shows, and `Maker`'s, by which each new content view and Markdown
-view is made) and sets it on every running content view and Markdown
-view (`wrapper::set_caches_disabled`). Logged as `caches-disabled`, with
-the setting and the views set. On the Mac there is no public way to do
+mark shows) and sets it (`wrapper::set_caches_disabled`): on Linux one
+setting for the whole engine, which every view follows, those made later
+included (`linux.md`, "Caches"). Logged as `caches-disabled`, with the
+setting. On the Mac there is no public way to do
 it, so the item stays a stub there (`wrapper::CAN_DISABLE_CACHES`).
 
 **User Agent** (D295) is per page, until quit, never saved: choosing
@@ -4983,8 +4985,14 @@ platform's own; `wrapper::set_user_agent`) and reloads it, as Reload
 does (`user_load`), so the page
 and its requests say it at once. A page's view built again (a trust
 flip ends every web page) is given the page's choice before it loads
-(`open_page`). Every other page, and a new one, a page's new page
-included, is at Default. Logged as `user-agent`, with the page and the
+(`open_page`); a page whose view opens as anything but a web page (it
+went to a Markdown file, say) loses its choice (`open`), and a closed
+page's goes with it (`prune_docs`). Every other page, and a new one, a
+page's new page included, is at Default. The items act on a web page
+only, as the inspector items do (`ui::Command::for_web_pages`), and the
+menus are told their state again after every choice, acted on or not,
+so the Mac's check items (which toggle their own mark as chosen) show
+the state. Logged as `user-agent`, with the page and the
 agent's command name.
 
 ```rust
@@ -5057,7 +5065,16 @@ impl Browser {
     fn empty_caches(&self) {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         use std::sync::Arc;
-        let views: Vec<&WebView> = self.running.values().filter_map(|r| if let Running::Page(p) = r { Some(&p.view) } else { None }).collect();
+        let views: Vec<&WebView> = self
+            .running
+            .values()
+            .filter_map(|r| match r {
+                Running::Page(p) => Some(&p.view),
+                Running::Markdown(m) => m.preview.as_ref().map(|p| &p.view),
+                Running::Source(s) => Some(&s.view),
+                Running::Table(_) | Running::Launcher(_) | Running::Terminal(_) => None,
+            })
+            .collect();
         let stores = views.len() + 1;
         let (left, ok) = (Arc::new(AtomicUsize::new(stores)), Arc::new(AtomicBool::new(true)));
         let answered = move |r: Result<(), String>| {
@@ -5077,25 +5094,13 @@ impl Browser {
 
     fn disable_caches(&mut self, off: bool) {
         self.ui.caches_off = off;
-        self.maker.caches_off.set(off);
-        let mut views = Vec::new();
-        for running in self.running.values() {
-            match running {
-                Running::Page(p) => views.push(&p.view),
-                Running::Markdown(m) => views.extend(m.preview.as_ref().map(|p| &p.view)),
-                Running::Source(s) => views.push(&s.view),
-                Running::Table(_) | Running::Launcher(_) | Running::Terminal(_) => {}
-            }
-        }
-        for view in &views {
-            wrapper::set_caches_disabled(view, off);
-        }
-        testlog::event!("caches-disabled", { "off": off, "views": views.len() });
+        wrapper::set_caches_disabled(off);
+        testlog::event!("caches-disabled", { "off": off });
         self.show_menus();
     }
 
     fn choose_agent(&mut self, agent: ui::UserAgent) {
-        let Some((id, p)) = self.focused_web_page() else { return };
+        let Some((id, p)) = self.focused_web_page() else { return self.show_menus() };
         wrapper::set_user_agent(&p.view, viewer::agent_string(agent));
         testlog::event!("user-agent", { "entry": id, "agent": ui::Command::UserAgent(agent).name() });
         if agent == ui::UserAgent::Default {
@@ -5133,7 +5138,6 @@ impl Browser {
             open_failed(id, "source page failed to load", e);
             return false;
         }
-        wrapper::set_caches_disabled(&view, self.maker.caches_off.get());
         self.running.insert(id.to_string(), Running::Source(SourceView { gen, view, _store: store, _reader: reader }));
         testlog::event!("entry-opened", { "entry": id, "kind": "source", "url": url });
         true
@@ -6185,7 +6189,7 @@ impl Browser {
         }
         let gen = self.maker.gen();
         let to = wrapper::ViewSender::new(id, gen, self.proxy.clone());
-        match page {
+        let opened = match page {
             None => self.open_launcher(id, gen, &to),
             Some(page) => match page.kind {
                 Kind::Launcher => self.open_launcher(id, gen, &to),
@@ -6199,7 +6203,11 @@ impl Browser {
                 Kind::Page => self.open_page(id, gen, &to, &page.url),
                 Kind::Terminal => self.open_terminal(id, gen, &to),
             },
+        };
+        if !matches!(self.running.get(id), Some(Running::Page(_))) {
+            self.ui.agents.remove(id);
         }
+        opened
     }
 
     fn open_shown(&mut self) -> Vec<String> {
@@ -6371,7 +6379,6 @@ impl Maker {
         if self.develop.get() {
             wrapper::set_developer_extras(&view, true);
         }
-        wrapper::set_caches_disabled(&view, self.caches_off.get());
         mock_capture(&view);
         if !kept && opener.is_none() {
             watch_store(&view, id);
@@ -6556,7 +6563,6 @@ impl Browser {
         self.maker.rules.add_to(&own);
         let store = self.maker.store_for(own, None);
         self.maker.governing.borrow_mut().insert(id.to_string(), Rc::downgrade(&store));
-        wrapper::set_caches_disabled(&view, self.maker.caches_off.get());
         serving.set_text(text);
         if let Err(e) = wrapper::load_url(&view, m.reach.page()) {
             open_failed(id, "markdown page failed to load", e);
@@ -6958,6 +6964,8 @@ impl Browser {
         self.docs.retain(|key, _| shown.contains(key));
         let held: std::collections::HashSet<&str> = self.ui.rows.rows().iter().flat_map(|r| &r.pages).map(|p| p.url.as_str()).collect();
         self.sources.retain(|url, _| held.contains(url.as_str()));
+        let ids: std::collections::HashSet<&str> = self.ui.rows.rows().iter().flat_map(|r| &r.pages).map(|p| p.id.as_str()).collect();
+        self.ui.agents.retain(|id, _| ids.contains(id.as_str()));
     }
 }
 ```

@@ -21,8 +21,9 @@
 //!   test hooks' read (`log_devtools`);
 //! - the platforms touch the engine's switch and its inspector only in
 //!   those functions: WebKitGTK's `set_enable_developer_extras` and its
-//!   `inspector()`, the Mac's `_setDeveloperExtrasEnabled:`, its reader,
-//!   `setInspectable:` and `_inspector`.
+//!   `inspector()`, the Mac's `_setDeveloperExtrasEnabled:`, its reader
+//!   and `_inspector` (and never the public `setInspectable:`, which would
+//!   open every page to Safari's own Develop menu).
 //!
 //! So moving a call into the code of a trusted view, the Markdown viewer or
 //! a grid fails here. It is a check of the code's text, by its functions'
@@ -158,7 +159,7 @@ fn the_platforms_touch_the_inspector_only_in_its_functions() {
     let mac = read("tangled/wrapper/macos.rs");
     assert_eq!(callers(&mac, "_setDeveloperExtrasEnabled"), ["set_developer_extras"]);
     assert_eq!(callers(&mac, "_developerExtrasEnabled"), ["developer_extras"]);
-    assert_eq!(callers(&mac, "setInspectable"), ["set_developer_extras"]);
+    assert!(!mac.contains("setInspectable"), "no view is made inspectable from Safari's own Develop menu");
     assert!(!mac.contains("\"developerExtrasEnabled\""), "no key-value coding of the private key: it would throw if dropped");
     assert_eq!(callers(&mac, "_inspector"), ["show_inspector"]);
     let shared = read("tangled/wrapper/mod.rs");

@@ -12136,6 +12136,10 @@ impl Command {
         matches!(self, Command::ShowWebInspector | Command::ShowJavaScriptConsole | Command::ShowPageSource)
     }
 
+    pub fn for_web_pages(self) -> bool {
+        self.inspects() || matches!(self, Command::UserAgent(_))
+    }
+
     pub fn marked(self) -> bool {
         matches!(self, Command::DisableCaches | Command::UserAgent(_))
     }
@@ -12144,6 +12148,9 @@ impl Command {
 
 `inspects` names the three that open the engine's own tools on a page:
 they are for web pages only, never one of Mako's own views (D220, D7).
+`for_web_pages` names the Develop items that act on the active web page
+only: the inspector items and the User Agent's seven (a page's agent is
+a web page's, D295).
 `marked` names the items that carry a mark, checked or not: Disable
 Caches, and the User Agent's, the one in use checked.
 
@@ -13013,8 +13020,9 @@ asks `menu_applies` of a Develop command). While it is on, the three
 inspector items (`inspects`) are for a web page only (D220): not for the
 launcher, a terminal, a Markdown page, a table grid (a table file's
 page, or a JSON page in the grid, `shows_as_table`) or an error page,
-where the Mac greys them and the ☰ menu leaves them out; the others are
-for every kind, and always apply. New Document and Open File… always
+where the Mac greys them and the ☰ menu leaves them out, and so are the
+User Agent's seven (`for_web_pages`: a page's agent is a web page's);
+the others are for every kind, and always apply. New Document and Open File… always
 apply. Two kinds of item carry a mark (`checked`): Disable Caches, a
 check mark while caches are off, and the User Agent's seven, the one
 in use checked, as Safari marks them. Disable Caches is checked while
@@ -13117,7 +13125,7 @@ impl Ui {
                         view && focused.is_some_and(|p| next_zoom(self.zoom_of(&p.id), command, self.settings.zoom) != self.zoom_of(&p.id))
                     }
                 };
-                let develop = !command.develop() || (self.settings.develop && (!command.inspects() || inspectable));
+                let develop = !command.develop() || (self.settings.develop && (!command.for_web_pages() || inspectable));
                 let kind = develop && command.on_markdown().is_none_or(|m| m == markdown) && viewer.is_none_or(|v| command.acts_on(v));
                 let enabled = kind && now;
                 let holder = if viewer == Some(Viewer::Terminal) { Holder::Terminal } else { Holder::Ours };
@@ -13126,7 +13134,9 @@ impl Ui {
                 let title = if command == Command::Quit && system == System::Mac { "Quit Mako" } else { self.title(command) };
                 let checked = match command {
                     Command::DisableCaches => Some(self.caches_off),
-                    Command::UserAgent(agent) => Some(agent == focused.map_or(UserAgent::Default, |p| self.agent(&p.id))),
+                    Command::UserAgent(agent) => {
+                        Some(agent == focused.filter(|_| inspectable).map_or(UserAgent::Default, |p| self.agent(&p.id)))
+                    }
                     _ => None,
                 };
                 MenuItemState { command, title, kind, enabled, second_key: second, checked }

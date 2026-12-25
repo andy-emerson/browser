@@ -2709,11 +2709,13 @@ and none is made while Show Develop menu is off (main never calls
 `set_developer_extras` switches the developer extras on a content view's
 preferences, which are the view's own (`build_content`, above), as Show
 Develop menu turns on or off and on each content view made while it is
-on, as on Linux. With them it sets the view's `inspectable` (public,
-macOS 13.3, where the view answers `setInspectable:`), which wry sets
-beside them and which the inspector may need on that SDK; it is cleared
-again as Develop turns off. WebKit's right-click menu then has Inspect
-Element on a web page while Develop is on (unchecked on a Mac).
+on, as on Linux. It doesn't set the view's public `inspectable`, which
+wry sets beside them: that would let Safari's own Develop menu inspect
+every page of Mako's, trusted ones included, while Develop is on. Whether
+Mako's own inspector opens without it on the macOS 13.3+ SDK is
+unchecked (for the Mac's check: if it doesn't, a stop). WebKit's
+right-click menu then has Inspect Element on a web page while Develop is
+on (unchecked on a Mac).
 
 `show_inspector` asks the view for its inspector and shows it. Show
 JavaScript Console (`console`) calls the inspector's `showConsole`,
@@ -2728,9 +2730,6 @@ pub fn set_developer_extras(view: &WebView, on: bool) {
         let preferences = webview.configuration().preferences();
         if preferences.respondsToSelector(sel!(_setDeveloperExtrasEnabled:)) {
             let _: () = msg_send![&*preferences, _setDeveloperExtrasEnabled: on];
-        }
-        if webview.respondsToSelector(sel!(setInspectable:)) {
-            let _: () = msg_send![&*webview, setInspectable: on];
         }
     }
 }
@@ -2872,7 +2871,7 @@ pub fn clear_view_caches(view: &WebView, done: impl FnOnce(Result<(), String>) +
     }
 }
 
-pub fn set_caches_disabled(_view: &WebView, _off: bool) {}
+pub fn set_caches_disabled(_off: bool) {}
 ```
 
 ### The user agent

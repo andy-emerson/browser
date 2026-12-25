@@ -20938,7 +20938,8 @@ def scenario_develop_menu():
        Ctrl+Shift+J, Ctrl+U and Ctrl+Shift+` (what the inspector items do
        is the `inspector` scenario's).
     3. On the launcher (New lane), Develop on: Develop shows no inspector
-       item (D220: web pages only), and Ctrl+Shift+I does nothing there.
+       item and no User Agent (web pages only), and Ctrl+Shift+I does
+       nothing there.
     4. File holds New Document and Open File… on the launcher, each
        reaching its stub by a real click.
 
@@ -21125,13 +21126,13 @@ def scenario_develop_menu():
         got = (seen.get(f"on {name}") or {}).get("detail") or {}
         check(f"{label}: on, {key} reaches its command", got.get("command") == command, got)
     lk, le = seen.get("launcher state") or (set(), set())
-    inspect = {"show-web-inspector", "show-javascript-console", "show-page-source"}
-    check(f"{label}: on the launcher, the inspector items are for no kind (D220: web pages only), the rest apply",
+    inspect = {"show-web-inspector", "show-javascript-console", "show-page-source"} | {f"user-agent-{a}" for a in USER_AGENTS}
+    check(f"{label}: on the launcher, the inspector items and the User Agent's are for no kind (web pages only), the rest apply",
           not (inspect & lk) and (develop - inspect) <= le, (sorted(inspect & lk), sorted((develop - inspect) - le)))
     _, ldev = seen.get("launcher develop") or (None, None)
     lrows = menu_rows(ldev)[0]
     check(f"{label}: ... the ☰ menu's Develop leaves them out",
-          lrows == ["back", "item-empty-caches", "item-disable-caches", "submenu-user-agent", "item-open-terminal"], lrows)
+          lrows == ["back", "item-empty-caches", "item-disable-caches", "item-open-terminal"], lrows)
     check(f"{label}: ... and Ctrl+Shift+I does nothing there", bool(seen.get("launcher inert")))
     for command in ("new-document", "open-file"):
         got = (seen.get(command) or {}).get("detail") or {}
@@ -21168,7 +21169,8 @@ def scenario_inspector():
        the inspector open on it stays open (no inspector-closed after it
        opened: WebKitGTK reports one as it first makes the inspector).
     7. Develop on again, a 5 MiB page (its length said): Show Page Source
-       opens nothing, and a notice says the source is too large.
+       opens nothing, and a notice says the source is too large; the same
+       for a 5 MiB page whose response says no length.
 
     Fails on the code before: the inspector items reach a stub and no
     view is ever switched on."""
@@ -21196,7 +21198,11 @@ def scenario_inspector():
         xdo("mousemove", "--window", wid, "600", "450", "click", "3")
         e = logged(lambda e: e["event"] == "context-menu", f"the right-click menu, {what}", after=t)
         xdo("key", "Escape")
-        return e and [(i["label"] or "").replace("_", "") for i in e["detail"]["items"]]
+        # The menu holds the pointer until it has gone, when the window has
+        # the focus back; a click before that reaches no view.
+        gone = e and logged(lambda g: g["event"] == "window-focused" and g["detail"]["focused"] is True,
+                            f"the right-click menu gone, {what}", after=e["t"])
+        return gone and [(i["label"] or "").replace("_", "") for i in e["detail"]["items"]]
 
     def inert(st, command, what):
         t = st.send("command", command)
@@ -21272,6 +21278,11 @@ def scenario_inspector():
         st.send("command", "show-page-source")
         seen["big"] = logged(lambda e: e["event"] == "page-source", "the big page's source refused", after=t)
         seen["big notice"] = logged(is_event("notice-added", kind="source-not-shown"), "its notice", after=t)
+        if not go(st, "http://localhost:8080/big-unsized"):
+            return
+        t = time.time()
+        st.send("command", "show-page-source")
+        seen["unsized"] = logged(lambda e: e["event"] == "page-source", "the unsized page's source refused", after=t)
         seen["end"] = True
 
     steps_run(None, drive, data_dir=data)
@@ -21322,6 +21333,24 @@ def scenario_inspector():
     big = (seen.get("big") or {}).get("detail") or {}
     check(f"{label}: a page's source over 4 MB opens nothing, and a notice says so",
           big.get("url") is None and big.get("missing") == "TooLarge" and bool(seen.get("big notice")), (big, seen.get("big notice")))
+    un = (seen.get("unsized") or {}).get("detail") or {}
+    check(f"{label}: ... so does one whose response says no length (its size known only once read)",
+          un.get("url") is None and un.get("missing") == "TooLarge", un)
+
+
+def cache_recorded(data, path):
+    """Whether the saved store's disk cache in `data` holds a record of
+    `path` (WebKit's WebKitCache records name each resource's address). WebKit
+    writes a resource there some time after its load, and a clear before
+    the write misses it (`linux.md`, "Caches"), so a check of a clear first
+    waits for this."""
+    for f in (data / "web-data" / "WebKitCache").rglob("*"):
+        try:
+            if f.is_file() and path.encode() in f.read_bytes():
+                return True
+        except OSError:
+            pass
+    return False
 
 
 def scenario_caches():
@@ -21330,13 +21359,22 @@ def scenario_caches():
     image the browser may keep for a day: whether a load asks the server
     for it shows whether a cache held it.
 
-    Develop on. For a trusted page (the saved store) and then an untrusted
-    one (its own store, D46), each in turn:
+    Develop on. For a trusted page (the saved store) and then untrusted
+    pages (each its own store, D46), in turn:
     1. Control: the first load fetches the image, the second doesn't.
+       Untrusted, a second lane (e4) does the same in its own store.
     2. Empty Caches (the command step): done for every store (ok), and the
-       next load fetches the image again.
+       next load fetches the image again; untrusted, e4's too, so its own
+       store was emptied as well. Trusted, the scenario first waits for
+       WebKit's disk record of the image (its saved store's WebKitCache
+       holds a record naming /cached-res), and checks the record is gone
+       after: WebKit writes a resource to its disk cache some time after
+       the load, and a clear before that write misses it (a known limit,
+       `linux.md`, "Caches"; under load it failed every time without the
+       wait). So this shows the clear empties what WebKit has written,
+       not what it had yet to write.
     3. Disable Caches: its mark checked (the menus' state); two loads both
-       fetch it.
+       fetch it; so do two loads in a new lane made while caches are off.
     4. Disable Caches again: unchecked; of two loads the second doesn't
        fetch it: caching resumes.
 
@@ -21346,7 +21384,7 @@ def scenario_caches():
     reset_server_log()
     b = T6_BASE
     data = WORK / f"caches-{time.time_ns()}"
-    write_rows(data, [("e2", ("e1", f"{b}/hist?n=start", "page"), None)])
+    write_rows(data, [("e2", ("e1", f"{b}/hist?n=start", "page"), None), ("e4", ("e3", f"{b}/hist?n=other", "page"), None)])
     seen = {}
     counter = iter(range(1, 1000))
 
@@ -21358,6 +21396,9 @@ def scenario_caches():
         finished_at = time.time()
         return len(pages_asked("/cached-res", t, finished_at + 0.001))
 
+    def recorded():
+        return cache_recorded(data, "/cached-res")
+
     def mark():
         last = [e for e in events(CURRENT.get("log")) if e["event"] == "menus"][-1:]
         return next((i.get("checked") for e in last for i in e["detail"]["items"] if i["command"] == "disable-caches"), None)
@@ -21366,15 +21407,43 @@ def scenario_caches():
         t = st.send("command", name)
         return logged(lambda e: e["event"] == event, what, after=t)
 
+    def select(st, row, entry):
+        t = time.time()
+        return handled(st, "pane", {"type": "select", "row": row}) and logged(
+            lambda e: e["event"] in ("menus",), f"{entry} selected", after=t)
+
     def phase(st, mode):
+        trusted = mode == "trusted"
         got = {"control": [load(st), load(st)]}
+        if not trusted:
+            if not select(st, "e4", "e3"):
+                return got
+            got["other control"] = [load(st), load(st)]
+            if not select(st, "e2", "e1"):
+                return got
+        if trusted:
+            got["recorded"] = wait_until(recorded, "the image's disk record", alive=CURRENT.get("proc"))
         e = command(st, "empty-caches", "caches-emptied", f"Empty Caches, {mode}")
         got["emptied"] = e and e["detail"]
+        if trusted:
+            got["record left"] = recorded()
         got["after empty"] = load(st)
+        if not trusted:
+            if not select(st, "e4", "e3"):
+                return got
+            got["other after empty"] = load(st)
+            if not select(st, "e2", "e1"):
+                return got
         e = command(st, "disable-caches", "caches-disabled", f"Disable Caches on, {mode}")
         got["off"] = e and e["detail"]
         got["off mark"] = mark()
         got["while off"] = [load(st), load(st)]
+        t = time.time()
+        xdo("key", "ctrl+t")
+        if logged(lambda e: e["event"] == "launcher-ready", f"a new lane, {mode}", after=t):
+            got["new view while off"] = [load(st), load(st)]
+        if not select(st, "e2", "e1"):
+            return got
         e = command(st, "disable-caches", "caches-disabled", f"Disable Caches off, {mode}")
         got["on"] = e and e["detail"]
         got["on mark"] = mark()
@@ -21390,7 +21459,12 @@ def scenario_caches():
         if not (sel and finished(f"{b}/hist?n=start", sel["t"])):
             return
         seen["trusted"] = phase(st, "trusted")
-        if not flip(st, False):
+        # The flip opens e1 again at its address: one that holds no image,
+        # so the untrusted store starts empty of it.
+        if not go(st, f"{b}/hist?n=between"):
+            return
+        t = time.time()
+        if not (flip(st, False) and finished(f"{b}/hist?n=between", t)):
             return
         seen["untrusted"] = phase(st, "untrusted")
         seen["end"] = True
@@ -21402,16 +21476,27 @@ def scenario_caches():
         check(f"{label}: {mode}: control: the first load fetches the image, the second has it from the cache",
               g.get("control") == [1, 0], g.get("control"))
         em = g.get("emptied") or {}
-        check(f"{label}: {mode}: Empty Caches empties every store (ok), the saved store and each page's",
-              em.get("ok") is True and em.get("stores", 0) >= 2, em)
+        if mode == "trusted":
+            check(f"{label}: trusted: control: WebKit's disk record of the image is written before the clear",
+                  bool(g.get("recorded")), g.get("recorded"))
+            check(f"{label}: trusted: Empty Caches empties the saved store (ok), its record gone",
+                  em.get("ok") is True and em.get("stores", 0) >= 2 and g.get("record left") is False, (em, g.get("record left")))
+        else:
+            check(f"{label}: untrusted: control: a second page's own store holds the image too",
+                  g.get("other control") == [1, 0], g.get("other control"))
+            check(f"{label}: untrusted: Empty Caches empties every store (ok): the saved store and both pages'",
+                  em.get("ok") is True and em.get("stores", 0) >= 3, em)
+            check(f"{label}: untrusted: ... and the second page's next load fetches the image again: its own store was emptied",
+                  g.get("other after empty") == 1, g.get("other after empty"))
         check(f"{label}: {mode}: ... and the next load fetches the image again", g.get("after empty") == 1, g.get("after empty"))
         check(f"{label}: {mode}: Disable Caches: checked, and every load fetches the image",
               (g.get("off") or {}).get("off") is True and g.get("off mark") is True and g.get("while off") == [1, 1],
               (g.get("off"), g.get("off mark"), g.get("while off")))
+        check(f"{label}: {mode}: ... a view made while caches are off serves nothing from a cache",
+              g.get("new view while off") == [1, 1], g.get("new view while off"))
         check(f"{label}: {mode}: Disable Caches again: unchecked, and caching resumes (the second load has it cached)",
               (g.get("on") or {}).get("off") is False and g.get("on mark") is False and (g.get("back on") or [None, None])[1] == 0,
               (g.get("on"), g.get("on mark"), g.get("back on")))
-
 
 # Two of the Develop menu's user agents, as viewer::agent_string writes them.
 UA_CHROME = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -31720,8 +31805,10 @@ def scenario_clear_data():
     One run, trusted: e1 sets cookie mkcA, then /store-set stores a value
     in its site's localStorage and /store-check reads it back (the control),
     then e1 loads /cache-page?n=1 (the image /cached-res is fetched) and
-    /cache-page?n=2 (it isn't: the cache holds it, the control). Clear
-    cache: /cache-page?n=3 fetches the image again; the cookie is still
+    /cache-page?n=2 (it isn't: the cache holds it, the control). Once
+    WebKit has written the image's record to the disk cache (it writes
+    some time after a load, and a clear before that misses it: a known
+    limit, `linux.md`, "Caches"), clear cache: /cache-page?n=3 fetches the image again; the cookie is still
     sent; the localStorage value is still there; the history file is
     unchanged by the clear. Clear cookies: the next load sends no cookie;
     the localStorage value is gone; /cache-page?n=4 doesn't fetch the image
@@ -31796,6 +31883,8 @@ def scenario_clear_data():
         if not visited(f"{b}/cache-page?n=2", t2):
             return
         before = hist.read_bytes() if hist.exists() else None
+        s["recorded"] = wait_until(lambda: cache_recorded(data, "/cached-res"), "the image's disk record",
+                                   alive=CURRENT.get("proc"))
         s["cache"] = clear(st, "cache")
         s["hist after cache"] = (before, hist.read_bytes() if hist.exists() else None)
         t3 = go(st, f"{b}/cache-page?n=3")
@@ -31831,6 +31920,8 @@ def scenario_clear_data():
           s.get("ls before"))
     check(f"{label}: control: the image is fetched once, then kept in the cache",
           s.get("first image") == 1 and s.get("second image") == 0, (s.get("first image"), s.get("second image")))
+    check(f"{label}: control: WebKit's disk record of the image is written before the clear (a clear before it misses it)",
+          bool(s.get("recorded")))
     check(f"{label}: clearing the cache is done (cleared, ok)", bool(s.get("cache")) and s["cache"]["detail"]["ok"] is True,
           s.get("cache"))
     check(f"{label}: ... the image is fetched again", s.get("image after cache") == 1, s.get("image after cache"))

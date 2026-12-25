@@ -2491,15 +2491,6 @@ def make_handler(port):
                 self._send(200, "text/html",
                            hide_page(qs.get("tag", [""])[0], qs.get("frame", [""])[0], qs.get("loads", [""])[0]).encode())
                 return
-            # M5 part 2, T6 (D167, D168, D180): the trusted store, the
-            # history and clearing. /cookie-named?n=<name> sets the long-lived
-            # cookie <name>=yes (a day, Path=/), so each run's cookies can be
-            # told apart by name; /hist?n=<name> is a page titled "hist
-            # <name>", for the history; /hist-frame is one titled "hist frame"
-            # holding a frame of /hist?n=inner, a load that isn't top-level;
-            # /cache-page?n=<name> is a page holding /cached-res, an image the
-            # browser may keep for a day (Cache-Control), so whether the
-            # browser asked for it again shows whether its cache held it.
             # The Develop menu's User Agent (D295): /ua-page?n=<name> is a page
             # whose script asks for /ua-report?n=<name>&ua=<its
             # navigator.userAgent>, so the log holds both the header the page
@@ -2517,9 +2508,31 @@ def make_handler(port):
                 # nearly all of it one comment, so the page is quick to load.
                 self._send(200, "text/html", b"<!doctype html><title>big</title><!--" + b"x" * (5 << 20) + b"-->big")
                 return
+            if path == "/big-unsized":
+                # The same with no Content-Length: the body ends with the
+                # connection, so the browser learns its size only by reading it.
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                try:
+                    self.wfile.write(b"<!doctype html><title>big</title><!--" + b"x" * (5 << 20) + b"-->big")
+                except OSError:
+                    pass
+                self.close_connection = True
+                return
             if path == "/ua-report":
                 self._send(200, "text/plain", b"ok", {"Cache-Control": "no-store"})
                 return
+            # M5 part 2, T6 (D167, D168, D180): the trusted store, the
+            # history and clearing. /cookie-named?n=<name> sets the long-lived
+            # cookie <name>=yes (a day, Path=/), so each run's cookies can be
+            # told apart by name; /hist?n=<name> is a page titled "hist
+            # <name>", for the history; /hist-frame is one titled "hist frame"
+            # holding a frame of /hist?n=inner, a load that isn't top-level;
+            # /cache-page?n=<name> is a page holding /cached-res, an image the
+            # browser may keep for a day (Cache-Control), so whether the
+            # browser asked for it again shows whether its cache held it.
             if path in ("/cookie-named", "/hist", "/hist-frame", "/cache-page", "/cached-res"):
                 from urllib.parse import parse_qs, urlsplit
                 name = parse_qs(urlsplit(self.path).query).get("n", [""])[0]

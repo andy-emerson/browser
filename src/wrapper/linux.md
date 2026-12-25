@@ -1019,7 +1019,8 @@ asks the manager to clear, of any age (a time span of 0, all of it),
 either its cookies and site data (every kind of website data WebKitGTK
 names, `ALL`, but the two caches and HSTS, `wrapper/mod.md`) or its cache
 (the disk cache and the web processes' memory caches), and calls `done`
-with the engine's answer. Clearing cookies also forgets the trusted
+with the engine's answer. What WebKit hasn't yet written to the disk
+cache when it clears isn't cleared (a known limit, under "Caches"). Clearing cookies also forgets the trusted
 pages' kept sign-ins (`forget_sign_ins`, under "Dialogs"), first: that
 happens before the engine is asked, and stands even if the clear then
 fails. It doesn't make WebKit forget its own copy of a sign-in for the
@@ -3332,26 +3333,46 @@ pub fn page_source(view: &WebView, max: u64, done: impl FnOnce(Result<Vec<u8>, m
 
 Empty Caches (D295) clears the caches of every store: the saved store's
 by `SavedContext::clear` (under "The saved store", as Clear Browsing
-Data… clears it), and each content view's own by `clear_view_caches`,
-the disk and memory caches of the view's context's website-data manager,
-as `clear` names them. An untrusted page's context is its own, made by
-wry for the view (incognito, D46), and its cache is in memory only; a
-trusted page's context is the saved store's, cleared twice over, which
-costs nothing. A view whose context or manager can't be had calls `done`
-with the error.
+Data… clears it), and each view's own by `clear_view_caches`, the disk
+and memory caches of the view's context's website-data manager, as
+`clear` names them. An untrusted page's context is its own, made by wry
+for the view (incognito, D46), and its cache is in memory only; so is a
+Markdown view's; a trusted page's context is the saved store's, cleared
+twice over, which costs nothing. A view whose context or manager can't
+be had calls `done` with the error.
 
-Disable Caches (D295) is the context's cache model
+A known limit, WebKit's: the saved store's disk cache keeps what WebKit
+has written of it when the clear runs. WebKit writes a resource to that
+cache some time after it was loaded, and a write still queued when the
+clear answers lands after it, so that resource is served from the cache
+again. Seen in the `caches` scenario under load (four runs at once):
+with the clear asked for at once after the loads, the trusted page's
+next load came from the cache in each; with the scenario waiting for
+WebKit's record of the resource to be on disk first, the clear removed
+it, and the next load asked the server. The scenario waits so, and so
+checks only what was written; a clear right after a load may miss that
+load's resources. Untrusted stores, in memory only, showed no such gap.
+
+Disable Caches (D295) is WebKitGTK's cache model
 (`webkit_web_context_set_cache_model`): `DocumentViewer`, which WebKitGTK
 documents as disabling the cache completely, while caches are off, and
-`WebBrowser`, WebKitGTK's default, otherwise. `set_caches_disabled` sets
-it on a view's context; main sets it on every content view and every
-Markdown view as each is made, and on every running one as Disable
-Caches is chosen, so a context made later (each untrusted page's own)
-follows the setting too. That `DocumentViewer` keeps the network's disk
-cache from serving a page's resources, and not only the memory cache, is
-seen in the `caches` scenario: with caches off, every load asked the
-server again, trusted and untrusted. `CAN_DISABLE_CACHES` says the
-platform can do it.
+`WebBrowser`, WebKitGTK's default, otherwise. The model is one setting
+for the whole process, not each context's, whatever context it is set
+through: WebKitGTK's documentation says "all web views follow the cache
+model", and a probe (2026-12-25) set it through one page's context and
+read it back from a context made afterwards for another page, which had
+it. So `set_caches_disabled` sets it once, through the default context
+(`webkit_web_context_get_default`), and every view follows, those made
+later included, the browser's own views too: they load only the
+browser's own pages, from its own schemes, so they lose nothing that
+matters. `DocumentViewer` also turns off WebKit's back and forward page
+cache, so while caches are off Back and Forward load a page again rather
+than waking it (from WebKit's documentation of the model; unchecked
+here). That `DocumentViewer` keeps the network's disk cache from serving
+a page's resources, and not only the memory cache, is seen in the
+`caches` scenario: with caches off, every load asked the server again,
+trusted and untrusted, a page made while caches were off included.
+`CAN_DISABLE_CACHES` says the platform can do it.
 
 ```rust
 pub const CAN_DISABLE_CACHES: bool = true;
@@ -3365,9 +3386,9 @@ pub fn clear_view_caches(view: &WebView, done: impl FnOnce(Result<(), String>) +
     }
 }
 
-pub fn set_caches_disabled(view: &WebView, off: bool) {
+pub fn set_caches_disabled(off: bool) {
     let model = if off { webkit2gtk::CacheModel::DocumentViewer } else { webkit2gtk::CacheModel::WebBrowser };
-    if let Some(context) = view.webview().context() {
+    if let Some(context) = webkit2gtk::WebContext::default() {
         context.set_cache_model(model);
     }
 }
