@@ -5665,6 +5665,7 @@ pub struct Ui {
     suggest: Option<Suggesting>,
     as_table: std::collections::HashMap<String, (String, JsonView)>,
     pub caches_off: bool,
+    pub caches_available: bool,
     pub agents: std::collections::HashMap<String, UserAgent>,
 }
 
@@ -5701,6 +5702,7 @@ impl Ui {
             suggest: None,
             as_table: std::collections::HashMap::new(),
             caches_off: false,
+            caches_available: true,
             agents: std::collections::HashMap::new(),
         }
     }
@@ -13036,7 +13038,10 @@ apply, but for one exception: on the Mac, where a page in full screen
 has a window of its own, Open File… does nothing over that page
 (`main.md`, "The browser's commands"). Two kinds of item carry a mark (`checked`): Disable Caches, a
 check mark while caches are off, and the User Agent's seven, the one
-in use checked, as Safari marks them. Disable Caches is checked while
+in use checked, as Safari marks them. Disable Caches is greyed where the
+platform can't do it (`caches_available`, which main sets from
+`wrapper::can_disable_caches`: a macOS without the private call the Mac
+uses for it, `macos.md`, "Caches"). Disable Caches is checked while
 `caches_off` says caches are off, which main keeps (D295: for the whole
 browser, until quit or Develop turns off, never saved; `main.md`, "The Develop menu"). The
 User Agent checked is the active page's (`agent`, from `agents`, which
@@ -13115,9 +13120,9 @@ impl Ui {
                     | Command::ShowJavaScriptConsole
                     | Command::ShowPageSource
                     | Command::EmptyCaches
-                    | Command::DisableCaches
                     | Command::UserAgent(_)
                     | Command::OpenTerminal => true,
+                    Command::DisableCaches => self.caches_available,
                     Command::ReopenClosedRow => self.rows.can_reopen(),
                     Command::CloseRow => focused.is_some(),
                     Command::Home => self.can_go_home(bar.is_some_and(|b| b.refused)),

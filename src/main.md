@@ -513,7 +513,8 @@ can't be reached. So what building a content view takes is kept apart, in
 - `develop`, whether Show Develop menu is on (D289), kept the same as the
   settings' by `change_settings`, so every content view, a new page's
   too, is made with the engine's developer extras as it says ("The
-  Develop menu").
+  Develop menu"), and `caches_off`, whether Disable Caches is on, by
+  which each content view is made (on the Mac a page's own setting).
 
 A copy shares all of these.
 
@@ -534,6 +535,7 @@ struct Maker {
     stores: Rc<RefCell<Vec<std::rc::Weak<Store>>>>,
     governing: Rc<RefCell<HashMap<String, std::rc::Weak<Store>>>>,
     develop: Rc<std::cell::Cell<bool>>,
+    caches_off: Rc<std::cell::Cell<bool>>,
 }
 ```
 
@@ -542,7 +544,8 @@ the opener's, the address it was opened with, and what a running page
 holds of its view, the rule store that governs it included, and whether
 it was made with the engine's developer extras (`extras`, Show Develop
 menu as it was then): the setting may change before the view is given
-its row, and `take_born` then gives it the setting as it is.
+its row, and `take_born` then gives it the setting as it is; and the
+same of Disable Caches (`caches_off`, which on the Mac is each page's).
 
 ```rust
 struct Born {
@@ -555,6 +558,7 @@ struct Born {
     nav: Rc<RefCell<ViewNavigator>>,
     store: Rc<Store>,
     extras: bool,
+    caches_off: bool,
 }
 ```
 
@@ -992,6 +996,7 @@ impl Browser {
         let mut ui = ui::Ui::new(rows, notice);
         ui.start_with(settings);
         ui.favorites = favorites;
+        ui.caches_available = wrapper::can_disable_caches();
         let unread = settings_file.launch_unread();
         let trusted = !unread && ui.settings.trust_at_launch.at_launch(ui.rows.trusted());
         ui.rows.set_trusted(trusted);
@@ -1030,6 +1035,7 @@ impl Browser {
             stores: Rc::default(),
             governing: Rc::default(),
             develop: Rc::new(std::cell::Cell::new(ui.settings.develop)),
+            caches_off: Rc::default(),
         };
         if let Err(e) = maker.saved.forget_old_icons() {
             eprintln!("the old saved icons couldn't be deleted: {e}");
@@ -4592,11 +4598,10 @@ Close row never comes from Settings, so it still closes a lane.
   JavaScript Console** and **Show Page Source** act on the active web
   page (`inspect` and `ask_source`, under "The Develop menu").
   **Empty Caches** and **Disable Caches** act on every store
-  (`empty_caches`, `disable_caches`, there too), but Disable Caches on
-  the Mac, where it isn't built (`wrapper::CAN_DISABLE_CACHES`): it
-  reaches a stub that logs a `stub` event naming the command and does
-  nothing (`caches_stub`). The **User Agent**'s seven set the active web
-  page's (`choose_agent`). A Develop
+  (`empty_caches`, `disable_caches`, there too); Disable Caches is
+  greyed where the platform can't do it (`wrapper::can_disable_caches`).
+  The **User Agent**'s seven set the active web page's (`choose_agent`).
+  A Develop
   command acts only while its item is in the menus and applies
   (`ui::Ui::menu_applies`): never while Show Develop menu is off, and the
   inspector items only on a web page, so their keys do nothing
@@ -4718,8 +4723,7 @@ impl Browser {
             C::ShowWebInspector | C::ShowJavaScriptConsole => self.inspect(command == C::ShowJavaScriptConsole),
             C::ShowPageSource => self.ask_source(),
             C::EmptyCaches => self.empty_caches(),
-            C::DisableCaches if wrapper::CAN_DISABLE_CACHES => self.disable_caches(!self.ui.caches_off),
-            C::DisableCaches => self.caches_stub(command),
+            C::DisableCaches => self.disable_caches(!self.ui.caches_off),
             C::UserAgent(agent) => self.choose_agent(agent),
             C::NewDocument => {
                 let launcher = match self.focused() {
@@ -4733,16 +4737,6 @@ impl Browser {
             }
             C::OpenFile => self.open_file(),
         }
-    }
-
-    // The one command not built (Disable Caches on the Mac) logs and does
-    // nothing. A marked item (Disable Caches, the User Agent's) toggles its own
-    // check as it is chosen on the Mac (muda's check item): the menus are
-    // told their state again, so each mark is the state's. Disable Caches
-    // is a stub on the Mac only (`wrapper::CAN_DISABLE_CACHES`).
-    fn caches_stub(&self, command: ui::Command) {
-        testlog::event!("stub", { "command": command.name() });
-        self.show_menus();
     }
 
     fn show_tab(&mut self, tab: ui::Tab) {
@@ -5065,11 +5059,19 @@ store has answered, with how many and whether all went well.
 **Disable Caches** (D295) is for the whole browser until quit (or
 until Develop turns off, above), never
 saved: `disable_caches` keeps it (the UI's `caches_off`, which the menus'
-mark shows) and sets it (`wrapper::set_caches_disabled`): on Linux one
+mark shows, and `Maker`'s `caches_off`) and sets it: on Linux one
 setting for the whole engine, which every view follows, those made later
-included (`linux.md`, "Caches"). Logged as `caches-disabled`, with the
-setting. On the Mac there is no public way to do
-it, so the item stays a stub there (`wrapper::CAN_DISABLE_CACHES`).
+included (`wrapper::set_caches_disabled`; `linux.md`, "Caches"); on the
+Mac, where it is each page's own, on every running web page
+(`wrapper::set_view_caches_disabled`, a private call, D293's exception
+as widened by the Human's ruling of 2026-12-25; `macos.md`, "Caches"),
+on each web page made while caches are off (`content_view`), and on a
+new page's view adopted after the setting changed (`take_born`). Since
+only the Develop menu turns caches off, a page made while caching is on
+is never touched. Logged as `caches-disabled`, with the setting. Where
+the platform can't do it (on a macOS without the private call), the
+item is greyed (the UI's `caches_available`, from
+`wrapper::can_disable_caches`).
 
 **User Agent** (D295) is per page, until quit (or until Develop turns
 off, above), never saved: choosing
@@ -5209,7 +5211,13 @@ impl Browser {
 
     fn disable_caches(&mut self, off: bool) {
         self.ui.caches_off = off;
+        self.maker.caches_off.set(off);
         wrapper::set_caches_disabled(off);
+        for running in self.running.values() {
+            if let Running::Page(p) = running {
+                wrapper::set_view_caches_disabled(&p.view, off);
+            }
+        }
         testlog::event!("caches-disabled", { "off": off });
         self.show_menus();
     }
@@ -6490,6 +6498,9 @@ impl Maker {
         wrapper::harden_content_view(&view);
         if self.develop.get() {
             wrapper::set_developer_extras(&view, true);
+        }
+        if self.caches_off.get() {
+            wrapper::set_view_caches_disabled(&view, true);
         }
         mock_capture(&view);
         if !kept && opener.is_none() {
@@ -8621,8 +8632,8 @@ impl Maker {
         };
         nav.borrow_mut().user_started(Some(&url));
         let response = wrapper::created(&view);
-        let extras = self.develop.get();
-        self.born.borrow_mut().push(Born { page, opener: opener.to_string(), url, gen, to, view, nav, store, extras });
+        let (extras, caches_off) = (self.develop.get(), self.caches_off.get());
+        self.born.borrow_mut().push(Born { page, opener: opener.to_string(), url, gen, to, view, nav, store, extras, caches_off });
         let _ = self.proxy.send_event(AppEvent::Born);
         response
     }
@@ -8653,6 +8664,9 @@ impl Browser {
             }
             if b.extras != self.maker.develop.get() {
                 wrapper::set_developer_extras(&b.view, self.maker.develop.get());
+            }
+            if b.caches_off != self.maker.caches_off.get() {
+                wrapper::set_view_caches_disabled(&b.view, self.maker.caches_off.get());
             }
             let running = PageView {
                 _watch: url_watch(&b.view, &b.to),

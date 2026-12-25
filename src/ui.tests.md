@@ -12573,6 +12573,13 @@ fn the_develop_menus_items_follow_the_setting_and_the_viewer() {
         assert_eq!(mark, Some(true), "{system:?}: Disable Caches' mark is the state's");
     }
     ui.caches_off = false;
+    ui.caches_available = false;
+    for system in [System::Linux, System::Mac] {
+        let item = ui.menu_items(system).into_iter().find(|i| i.command == DisableCaches).expect("the item");
+        assert!(item.kind && !item.enabled && item.checked == Some(false), "{system:?}: where the platform can't, it is greyed, unchecked");
+        assert!(!ui.menu_applies(system, DisableCaches), "{system:?}: and it doesn't run");
+    }
+    ui.caches_available = true;
     let page = ui.rows.focused_page().map(|p| p.id.clone()).expect("a web page focused");
     ui.agents.insert(page.clone(), super::UserAgent::Edge);
     ui.agents.insert("e999".into(), super::UserAgent::Firefox);

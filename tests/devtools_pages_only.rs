@@ -19,12 +19,20 @@
 //!   only where Develop changed since it was made), `wrapper::show_inspector`
 //!   and `wrapper::page_source` only on `focused_web_page`'s view, which is
 //!   a `Running::Page`'s only, and `wrapper::developer_extras` only in the
-//!   test hooks' read (`log_devtools`);
+//!   test hooks' read (`log_devtools`); and the Mac's private caching
+//!   switch (D293 as widened, 2026-12-25), `wrapper::set_view_caches_disabled`,
+//!   only in `content_view` (inside `if self.caches_off.get()`: caches are
+//!   off only by the Develop menu, so a view made while caching is on is
+//!   never touched), `disable_caches` (each running web page's view,
+//!   inside its `Running::Page` arm) and `take_born` (where the setting
+//!   changed since the view was made);
 //! - the platforms touch the engine's switch and its inspector only in
 //!   those functions: WebKitGTK's `set_enable_developer_extras` and its
 //!   `inspector()`, the Mac's `_setDeveloperExtrasEnabled:`, its reader
 //!   and `_inspector` (and never the public `setInspectable:`, which would
-//!   open every page to Safari's own Develop menu).
+//!   open every page to Safari's own Develop menu), and the Mac's
+//!   `WKPageSetResourceCachingDisabled` and `_pageRefForTransitionToWKWebView`
+//!   only in the caching switch's functions.
 //!
 //! So moving a call into the code of a trusted view, the Markdown viewer or
 //! a grid fails here. It is a check of the code's text, by its functions'
@@ -154,6 +162,29 @@ fn main_switches_developer_extras_on_content_views_only() {
     let focused = body_of(&main, "focused_web_page");
     let arms: Vec<&str> = focused.lines().map(str::trim).filter(|l| l.contains("=>")).collect();
     assert_eq!(arms, ["Some(Running::Page(p)) => Some((id, p)),", "_ => None,"], "only a web page's view");
+}
+
+#[test]
+fn main_switches_the_macs_caching_on_web_pages_only() {
+    let main = read("tangled/main.rs");
+    assert_eq!(callers(&main, "wrapper::set_view_caches_disabled("), ["content_view", "disable_caches", "take_born"]);
+    let content_view = body_of(&main, "content_view");
+    let gate = content_view.find("if self.caches_off.get()").expect("content_view switches caching only while caches are off");
+    assert!(braced(&content_view, gate).contains("wrapper::set_view_caches_disabled(&view, true)"), "inside that gate");
+    let disable = body_of(&main, "disable_caches");
+    let arm = disable.find("if let Running::Page(p) = running").expect("disable_caches switches web pages' views only");
+    assert!(braced(&disable, arm).contains("wrapper::set_view_caches_disabled(&p.view, off)"), "inside the Running::Page arm");
+    assert_eq!(disable.matches("set_view_caches_disabled(").count(), 1);
+    let take_born = body_of(&main, "take_born");
+    let changed = take_born.find("if b.caches_off != self.maker.caches_off.get()").expect("a new page's view only if the setting changed");
+    assert!(braced(&take_born, changed).contains("wrapper::set_view_caches_disabled(&b.view"), "inside that gate");
+    let mac = read("tangled/wrapper/macos.rs");
+    assert_eq!(callers(&mac, "WKPageSetResourceCachingDisabled"), ["caching_switch"]);
+    assert_eq!(callers(&mac, "_pageRefForTransitionToWKWebView"), ["can_disable_caches", "set_view_caches_disabled"]);
+    assert_eq!(callers(&mac, "caching_switch()"), ["caching_switch", "can_disable_caches", "set_view_caches_disabled"], "its own definition and its two users");
+    let guarded = body_of(&mac, "set_view_caches_disabled");
+    assert!(guarded.contains("respondsToSelector(sel!(_pageRefForTransitionToWKWebView))"), "only where the view answers");
+    assert!(!mac.contains("extern \"C\" {"), "the function is looked up at run time, never linked");
 }
 
 #[test]

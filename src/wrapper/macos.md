@@ -2834,16 +2834,74 @@ non-persistent store; a trusted page's, the default store, cleared twice
 over), by the same public call. WebKit reports no failure. Unchecked on
 a Mac.
 
-Disable Caches has no public call on macOS: WebKit's own switch for it
-(Safari's Develop menu item, the inspector's) is private, and wry uses
-none. Using it would widen D293's exception beyond the inspector items,
-which is the Human's to decide, so it isn't built here:
-`CAN_DISABLE_CACHES` is false, the item stays a stub on the Mac
-(`main.md`, "The Develop menu"), its mark unchecked, and
-`set_caches_disabled` does nothing.
+Disable Caches (D295) has no public call on macOS. It uses the private
+call Safari's own Develop › Disable Caches was given (WebKit r198476,
+2016, the fix for bug 64483, "Disable Caches in Safari's Develop menu
+does not disable caches"): `WKPageSetResourceCachingDisabled`, a C
+function of WebKit's `WKPagePrivate.h`, which turns WebCore's resource
+caching off for one page (its memory cache bypassed and its loads made
+without the network cache), on the page's `WKPageRef`, which
+`-[WKWebView _pageRefForTransitionToWKWebView]` (`WKWebViewPrivate.h`)
+gives. No Objective-C selector of WKWebView, its configuration, its
+preferences or its process pool for it was found in the record (the
+change moved the setting from `WKPreferences` to `WKPage` on review), so
+this one pair is used. It widens D293's exception from the inspector
+items to Disable Caches, by the Human's ruling of 2026-12-25, under the
+same guards:
+
+- only while Show Develop menu is on: main sets it only from the Develop
+  menu's item, on running web pages and on web pages made while caches
+  are off (which only Develop can turn off), and back on as the item is
+  unchecked or Develop turns off; a view made while caching is on is
+  never touched;
+- only on content views (`tests/devtools_pages_only.rs` holds the calls
+  there), never on the browser's own views;
+- only where it answers: the function is looked up at run time
+  (`dlsym`), never linked, so a macOS without it still starts, and the
+  view must answer `_pageRefForTransitionToWKWebView`
+  (`respondsToSelector:`); `can_disable_caches` says whether both are
+  there (the class's instances answer the selector, and the function is
+  found), and where they aren't the item is greyed (`ui::Ui::menu_items`,
+  `caches_available`): it fails safe.
+
+Unlike Linux's, the setting is a page's, so main sets it on each web
+page (`set_view_caches_disabled`), and `set_caches_disabled`, the
+engine's own, does nothing here. Unchecked on a Mac: all of it, written
+from WebKit's changelog of r198476; that the function and the selector
+are still in the macOS that runs it (if not, the item is greyed); that
+a reload then asks the server for every resource.
 
 ```rust
-pub const CAN_DISABLE_CACHES: bool = false;
+pub fn can_disable_caches() -> bool {
+    caching_switch().is_some() && unsafe { msg_send![objc2::class!(WKWebView), instancesRespondToSelector: sel!(_pageRefForTransitionToWKWebView)] }
+}
+
+type CachingSwitch = unsafe extern "C" fn(*const c_void, bool);
+
+fn caching_switch() -> Option<CachingSwitch> {
+    static SWITCH: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    let found = *SWITCH.get_or_init(|| {
+        let symbol = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"WKPageSetResourceCachingDisabled".as_ptr()) };
+        (!symbol.is_null()).then_some(symbol as usize)
+    });
+    found.map(|address| unsafe { std::mem::transmute::<usize, CachingSwitch>(address) })
+}
+
+pub fn set_view_caches_disabled(view: &WebView, off: bool) {
+    let Some(switch) = caching_switch() else { return };
+    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+    unsafe {
+        if !webview.respondsToSelector(sel!(_pageRefForTransitionToWKWebView)) {
+            return;
+        }
+        let page: *const c_void = msg_send![&*webview, _pageRefForTransitionToWKWebView];
+        if !page.is_null() {
+            switch(page, off);
+        }
+    }
+}
+
+pub fn set_caches_disabled(_off: bool) {}
 
 pub fn clear_view_caches(view: &WebView, done: impl FnOnce(Result<(), String>) + Send + 'static) {
     use objc2_foundation::NSSet;

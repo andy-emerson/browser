@@ -3339,10 +3339,16 @@ here). That `DocumentViewer` keeps the network's disk cache from serving
 a page's resources, and not only the memory cache, is seen in the
 `caches` scenario: with caches off, every load asked the server again,
 trusted and untrusted, a page made while caches were off included.
-`CAN_DISABLE_CACHES` says the platform can do it.
+`can_disable_caches` says the platform can do it, which WebKitGTK always
+can; `set_view_caches_disabled`, the Mac's one page at a time, does
+nothing here, since the engine's setting already holds for every view.
 
 ```rust
-pub const CAN_DISABLE_CACHES: bool = true;
+pub fn can_disable_caches() -> bool {
+    true
+}
+
+pub fn set_view_caches_disabled(_view: &WebView, _off: bool) {}
 
 pub fn clear_view_caches(view: &WebView, done: impl FnOnce(Result<(), String>) + Send + 'static) {
     use webkit2gtk::{WebsiteDataManagerExtManual, WebsiteDataTypes};

@@ -44,8 +44,9 @@ platform (D49). Each platform's document takes these in this order:
   shown (`show_inspector`, D293, D294), and the main resource's bytes
   read for Show Page Source (`page_source`); and each view's own store's
   caches cleared (`clear_view_caches`) and the caches turned off and on
-  for the whole engine (`set_caches_disabled`, where
-  `CAN_DISABLE_CACHES`, Linux; D295); and
+  (`set_caches_disabled`, the whole engine's on Linux;
+  `set_view_caches_disabled`, a page's on the Mac, D293's exception
+  widened; where `can_disable_caches`; D295); and
   a page's user agent set (`set_user_agent`, D295);
 - a page **closing its window** (`window.close()`), reported so that the
   page goes with it (D113);
@@ -123,7 +124,8 @@ its `build`, `outline`, `arranging`, `add_divider`, `set_focusable`, `on_command
 `content_rule_identifiers`,
 `harden_content_view`, `no_scripts`, `respond_from_thread`,
 `set_developer_extras`, `show_inspector`, `page_source`,
-`clear_view_caches`, `set_caches_disabled`, `CAN_DISABLE_CACHES`,
+`clear_view_caches`, `set_caches_disabled`, `set_view_caches_disabled`,
+`can_disable_caches`,
 `set_user_agent`, only when the
 `test-hooks` feature is on `developer_extras`,
 `forget_sign_ins`, `DOWNLOAD_HOOKS_ON_CONTEXT`,
