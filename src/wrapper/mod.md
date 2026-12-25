@@ -42,7 +42,9 @@ platform (D49). Each platform's document takes these in this order:
   engine's developer extras switched on and off (`set_developer_extras`;
   in a test-hooks build read back, `developer_extras`), its inspector
   shown (`show_inspector`, D293, D294), and the main resource's bytes
-  read for Show Page Source (`page_source`);
+  read for Show Page Source (`page_source`); and each view's own store's
+  caches cleared (`clear_view_caches`) and the caches turned off and on
+  (`set_caches_disabled`, where `CAN_DISABLE_CACHES`, Linux; D295);
 - a page **closing its window** (`window.close()`), reported so that the
   page goes with it (D113);
 - a page going **full screen** (only the shown, focused page, D20) and
@@ -118,7 +120,8 @@ its `build`, `outline`, `arranging`, `add_divider`, `set_focusable`, `on_command
 `load_content_rules`, `load_content_rules_later`, `forget_content_rules`,
 `content_rule_identifiers`,
 `harden_content_view`, `no_scripts`, `respond_from_thread`,
-`set_developer_extras`, `show_inspector`, `page_source`, only when the
+`set_developer_extras`, `show_inspector`, `page_source`,
+`clear_view_caches`, `set_caches_disabled`, `CAN_DISABLE_CACHES`, only when the
 `test-hooks` feature is on `developer_extras`,
 `forget_sign_ins`, `DOWNLOAD_HOOKS_ON_CONTEXT`,
 `on_close` and `CloseWatch`, `on_process_ended`,

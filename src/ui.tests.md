@@ -12546,6 +12546,12 @@ fn the_develop_menus_items_follow_the_setting_and_the_viewer() {
             assert_eq!(i.checked, want, "{system:?} {:?}'s mark", i.command);
         }
     }
+    ui.caches_off = true;
+    for system in [System::Linux, System::Mac] {
+        let mark = ui.menu_items(system).into_iter().find(|i| i.command == DisableCaches).and_then(|i| i.checked);
+        assert_eq!(mark, Some(true), "{system:?}: Disable Caches' mark is the state's");
+    }
+    ui.caches_off = false;
     assert!(ui.open_submenu(Some(USER_AGENT_MENU)), "the User Agent opens as a level of its own");
     assert_eq!(ui.menu_height(), menu_box_height(1 + 7, 0));
     assert!(ui.open_submenu(Some("Develop")) && ui.menu_height() == menu_box_height(1 + 3 + 2 + 1 + 1, 3), "back in Develop");

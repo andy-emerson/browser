@@ -20931,11 +20931,12 @@ def scenario_develop_menu():
        Terminal, as tall as its rows, unscrolled. The User Agent row opens
        its own level: its header, then its seven, Default checked; the
        header goes back to Develop, the keyboard on the User Agent row. A
-       real click on Empty Caches runs its stub and closes the menu.
+       real click on Empty Caches empties the caches and closes the menu.
        Keyboard Shortcuts lists the Develop keys among a page's. The keys
-       now reach their commands: Ctrl+Shift+I, Ctrl+Shift+J, Ctrl+U and
-       Ctrl+Shift+` (what the inspector items do is the `inspector`
-       scenario's).
+       now reach their commands, back on Q after step 4 (the inspector
+       they open takes the window's focus as it comes): Ctrl+Shift+I,
+       Ctrl+Shift+J, Ctrl+U and Ctrl+Shift+` (what the inspector items do
+       is the `inspector` scenario's).
     3. On the launcher (New lane), Develop on: Develop shows no inspector
        item (D220: web pages only), and Ctrl+Shift+I does nothing there.
     4. File holds New Document and Open File… on the launcher, each
@@ -21018,15 +21019,9 @@ def scenario_develop_menu():
         r = ((back or {}).get("item-empty-caches") or {}).get("rect")
         if r:
             t = click_at(wid, r)
-            seen["empty caches"] = stub_after("empty-caches", t, "Empty Caches' stub")
+            seen["empty caches"] = logged(lambda e: e["event"] == "caches-emptied", "Empty Caches done", after=t)
             seen["empty closed"] = popup_closed(t, "by the click on Empty Caches")
         seen["on shortcuts"] = shortcut_keys(st, wid, "Develop on")
-        xdo("mousemove", "--window", wid, "600", "450", "click", "1")
-        for name, key, command in keys:
-            t = time.time()
-            xdo("key", key)
-            seen[f"on {name}"] = logged(lambda e, c=command: e["event"] == "command" and e["detail"]["command"] == c,
-                                        f"{key}'s command, Develop on", after=t)
         # 3. The launcher.
         t = time.time()
         xdo("key", "ctrl+t")
@@ -21052,6 +21047,19 @@ def scenario_develop_menu():
                 t = click_at(wid, r)
                 seen[command] = stub_after(command, t, f"{command}'s stub")
                 popup_closed(t, f"by the click on {command}")
+        # 2, its keys, last: the inspector they open takes the window's
+        # focus as it comes, which closes any menu open then.
+        if not (handled(st, "pane", {"type": "select", "row": "e2"}) and logged(lambda e: e["event"] == "menus", "Q's menus")):
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, "600", "450", "click", "1")
+        if not logged(is_event("view-clicked", page="e1"), "the click on Q again", after=t):
+            return
+        for name, key, command in keys:
+            t = time.time()
+            xdo("key", key)
+            seen[f"on {name}"] = logged(lambda e, c=command: e["event"] == "command" and e["detail"]["command"] == c,
+                                        f"{key}'s command, Develop on", after=t)
         watch_on(time.time(), 0.3)
         seen["end"] = time.time()
 
@@ -21090,7 +21098,7 @@ def scenario_develop_menu():
                                                                          "show-page-source", "open-terminal")}
     check(f"{label}: ... each with its key", dkeys == {c: MENU_KEYS[c] for c in dkeys}, dkeys)
     disable = (dev or {}).get("item-disable-caches") or {}
-    check(f"{label}: ... Disable Caches carries its mark, unchecked (nothing sets it yet: not built)",
+    check(f"{label}: ... Disable Caches carries its mark, unchecked (caches are on)",
           disable.get("role") == "menuitemcheckbox" and disable.get("ariachecked") == "false", disable)
     ua = (dev or {}).get("submenu-user-agent") or {}
     check(f"{label}: ... the User Agent's row opens a menu", ua.get("haspopup") == "menu", ua)
@@ -21107,7 +21115,7 @@ def scenario_develop_menu():
     ok, what = menu_level_ok(back, place, "Develop", state)
     check(f"{label}: ... to Develop, the keyboard on the User Agent's row", ok and seen.get("back focus") in (None, "submenu-user-agent"),
           (what, seen.get("back focus")))
-    check(f"{label}: a real click on Empty Caches runs its stub and closes the menu",
+    check(f"{label}: a real click on Empty Caches empties the caches and closes the menu",
           bool(seen.get("empty caches")) and bool(seen.get("empty closed")),
           seen.get("empty caches"))
     want = SHORTCUT_PAGE_KEYS[:-2] + SHORTCUT_DEVELOP_KEYS + SHORTCUT_PAGE_KEYS[-2:]
@@ -21130,7 +21138,7 @@ def scenario_develop_menu():
         check(f"{label}: File's {command} runs its stub by a real click", got.get("command") == command, got)
     stubs = [e["detail"]["command"] for e in ev if e["event"] == "stub"]
     check(f"{label}: control: each stub ran once for each time it was asked",
-          sorted(stubs) == sorted(["empty-caches", "open-terminal", "new-document", "open-file"]), stubs)
+          sorted(stubs) == sorted(["open-terminal", "new-document", "open-file"]), stubs)
 
 
 def scenario_inspector():
@@ -21296,6 +21304,95 @@ def scenario_inspector():
     oa = seen.get("off again") or {}
     check(f"{label}: Develop off: the web page's view is switched off again",
           bool(seen.get("switched off")) and oa.get(("e1", "page")) is False and not any(oa.values()), oa)
+
+
+def scenario_caches():
+    """The Develop menu's Empty Caches and Disable Caches (D295) on Linux,
+    against the test server's /cache-page?n=<n>, which holds /cached-res, an
+    image the browser may keep for a day: whether a load asks the server
+    for it shows whether a cache held it.
+
+    Develop on. For a trusted page (the saved store) and then an untrusted
+    one (its own store, D46), each in turn:
+    1. Control: the first load fetches the image, the second doesn't.
+    2. Empty Caches (the command step): done for every store (ok), and the
+       next load fetches the image again.
+    3. Disable Caches: its mark checked (the menus' state); two loads both
+       fetch it.
+    4. Disable Caches again: unchecked; of two loads the second doesn't
+       fetch it: caching resumes.
+
+    Fails on the code before: both items reach a stub, and the cache
+    serves every load after the first."""
+    label = "caches"
+    reset_server_log()
+    b = T6_BASE
+    data = WORK / f"caches-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", f"{b}/hist?n=start", "page"), None)])
+    seen = {}
+    counter = iter(range(1, 1000))
+
+    def load(st):
+        n = next(counter)
+        t = go(st, f"{b}/cache-page?n={n}")
+        if t is None:
+            return None
+        finished_at = time.time()
+        return len(pages_asked("/cached-res", t, finished_at + 0.001))
+
+    def mark():
+        last = [e for e in events(CURRENT.get("log")) if e["event"] == "menus"][-1:]
+        return next((i.get("checked") for e in last for i in e["detail"]["items"] if i["command"] == "disable-caches"), None)
+
+    def command(st, name, event, what):
+        t = st.send("command", name)
+        return logged(lambda e: e["event"] == event, what, after=t)
+
+    def phase(st, mode):
+        got = {"control": [load(st), load(st)]}
+        e = command(st, "empty-caches", "caches-emptied", f"Empty Caches, {mode}")
+        got["emptied"] = e and e["detail"]
+        got["after empty"] = load(st)
+        e = command(st, "disable-caches", "caches-disabled", f"Disable Caches on, {mode}")
+        got["off"] = e and e["detail"]
+        got["off mark"] = mark()
+        got["while off"] = [load(st), load(st)]
+        e = command(st, "disable-caches", "caches-disabled", f"Disable Caches off, {mode}")
+        got["on"] = e and e["detail"]
+        got["on mark"] = mark()
+        got["back on"] = [load(st), load(st)]
+        return got
+
+    def drive(st):
+        if not (bar_ready() and settings_step(st, {"type": "develop", "on": True})):
+            return
+        if not flip(st, True):
+            return
+        sel = handled(st, "pane", {"type": "select", "row": "e2"})
+        if not (sel and finished(f"{b}/hist?n=start", sel["t"])):
+            return
+        seen["trusted"] = phase(st, "trusted")
+        if not flip(st, False):
+            return
+        seen["untrusted"] = phase(st, "untrusted")
+        seen["end"] = True
+
+    steps_run(None, drive, data_dir=data)
+    check(f"{label}: control: every step was reached", seen.get("end") is True, sorted(seen))
+    for mode in ("trusted", "untrusted"):
+        g = seen.get(mode) or {}
+        check(f"{label}: {mode}: control: the first load fetches the image, the second has it from the cache",
+              g.get("control") == [1, 0], g.get("control"))
+        em = g.get("emptied") or {}
+        check(f"{label}: {mode}: Empty Caches empties every store (ok), the saved store and each page's",
+              em.get("ok") is True and em.get("stores", 0) >= 2, em)
+        check(f"{label}: {mode}: ... and the next load fetches the image again", g.get("after empty") == 1, g.get("after empty"))
+        check(f"{label}: {mode}: Disable Caches: checked, and every load fetches the image",
+              (g.get("off") or {}).get("off") is True and g.get("off mark") is True and g.get("while off") == [1, 1],
+              (g.get("off"), g.get("off mark"), g.get("while off")))
+        check(f"{label}: {mode}: Disable Caches again: unchecked, and caching resumes (the second load has it cached)",
+              (g.get("on") or {}).get("off") is False and g.get("on mark") is False and (g.get("back on") or [None, None])[1] == 0,
+              (g.get("on"), g.get("on mark"), g.get("back on")))
 
 
 def scenario_menu_markdown():
@@ -47585,6 +47682,7 @@ SCENARIOS = {
     "menu": scenario_menu,
     "develop-menu": scenario_develop_menu,
     "inspector": scenario_inspector,
+    "caches": scenario_caches,
     "menu-markdown": scenario_menu_markdown,
     "menu-full-screen": scenario_menu_full_screen,
     "clear-browsing-data": scenario_clear_browsing_data,

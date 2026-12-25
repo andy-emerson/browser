@@ -5638,6 +5638,7 @@ pub struct Ui {
     told_end: std::cell::Cell<bool>,
     suggest: Option<Suggesting>,
     as_table: std::collections::HashMap<String, (String, JsonView)>,
+    pub caches_off: bool,
 }
 
 impl Ui {
@@ -5672,6 +5673,7 @@ impl Ui {
             told_end: std::cell::Cell::new(false),
             suggest: None,
             as_table: std::collections::HashMap::new(),
+            caches_off: false,
         }
     }
 
@@ -12986,9 +12988,11 @@ where the Mac greys them and the ☰ menu leaves them out; the others are
 for every kind, and always apply. New Document and Open File… always
 apply. Two kinds of item carry a mark (`checked`): Disable Caches, a
 check mark while caches are off, and the User Agent's seven, the one
-in use checked, as Safari marks them. Caches and the User Agent aren't
-built yet, so nothing changes them: Disable Caches is unchecked and Default is
-the one checked.
+in use checked, as Safari marks them. Disable Caches is checked while
+`caches_off` says caches are off, which main keeps (D295: for the whole
+browser, until quit, never saved; `main.md`, "The Develop menu"). The
+User Agent isn't built yet, so nothing changes it: Default is the one
+checked.
 
 `menu_applies` says whether a command's item is in this system's menus
 (`top_items` included) and applies now: what main asks before
@@ -13081,7 +13085,11 @@ impl Ui {
                 let second = enabled
                     && second_key(system, command).is_some_and(|k| routed(system, holder, k).is_some_and(|(_, r)| r != Route::Pass));
                 let title = if command == Command::Quit && system == System::Mac { "Quit Mako" } else { self.title(command) };
-                let checked = command.marked().then_some(command == Command::UserAgent(UserAgent::Default));
+                let checked = match command {
+                    Command::DisableCaches => Some(self.caches_off),
+                    Command::UserAgent(agent) => Some(agent == UserAgent::Default),
+                    _ => None,
+                };
                 MenuItemState { command, title, kind, enabled, second_key: second, checked }
             })
             .collect()

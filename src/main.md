@@ -509,7 +509,9 @@ can't be reached. So what building a content view takes is kept apart, in
 - `develop`, whether Show Develop menu is on (D289), kept the same as the
   settings' by `change_settings`, so every content view, a new page's
   too, is made with the engine's developer extras as it says ("The
-  Develop menu").
+  Develop menu"), and `caches_off`, whether Disable Caches is on (D295;
+  the same as the UI's `caches_off`), so every such view's store follows
+  it.
 
 A copy shares all of these.
 
@@ -530,6 +532,7 @@ struct Maker {
     stores: Rc<RefCell<Vec<std::rc::Weak<Store>>>>,
     governing: Rc<RefCell<HashMap<String, std::rc::Weak<Store>>>>,
     develop: Rc<std::cell::Cell<bool>>,
+    caches_off: Rc<std::cell::Cell<bool>>,
 }
 ```
 
@@ -1022,6 +1025,7 @@ impl Browser {
             stores: Rc::default(),
             governing: Rc::default(),
             develop: Rc::new(std::cell::Cell::new(ui.settings.develop)),
+            caches_off: Rc::default(),
         };
         if let Err(e) = maker.saved.forget_old_icons() {
             eprintln!("the old saved icons couldn't be deleted: {e}");
@@ -4505,12 +4509,15 @@ Close row never comes from Settings, so it still closes a lane.
 - The Develop menu's (D289) **Show Web Inspector**, **Show JavaScript
   Console** and **Show Page Source** act on the active web page (`inspect`
   and `ask_source`, under "The Develop menu").
+  **Empty Caches** and **Disable Caches** act on every store
+  (`empty_caches`, `disable_caches`, there too), but Disable Caches on
+  the Mac, where it isn't built (`wrapper::CAN_DISABLE_CACHES`).
 - **New Document** and **Open File…** (D290), and the Develop menu's
-  **Empty Caches**, **Disable Caches**, the **User Agent**'s seven and
-  **Open Terminal**, aren't built yet: each reaches a stub that logs a
-  `stub` event naming the command and does nothing
-  (`open_terminal_stub`; `caches_stub`, Empty and Disable Caches;
-  `user_agent_stub`; `new_document_stub` and `open_file_stub`). A Develop
+  User Agent's seven and **Open Terminal**, aren't built yet, nor
+  Disable Caches on the Mac: each reaches a stub that logs a `stub` event
+  naming the command and does nothing (`open_terminal_stub`;
+  `caches_stub`; `user_agent_stub`; `new_document_stub` and
+  `open_file_stub`). A Develop
   command acts only while its item is in the menus and applies
   (`ui::Ui::menu_applies`): never while Show Develop menu is off, and the
   inspector items only on a web page, so their keys do nothing
@@ -4623,7 +4630,9 @@ impl Browser {
             C::OpenTerminal => self.open_terminal_stub(),
             C::ShowWebInspector | C::ShowJavaScriptConsole => self.inspect(command == C::ShowJavaScriptConsole),
             C::ShowPageSource => self.ask_source(),
-            C::EmptyCaches | C::DisableCaches => self.caches_stub(command),
+            C::EmptyCaches => self.empty_caches(),
+            C::DisableCaches if wrapper::CAN_DISABLE_CACHES => self.disable_caches(!self.ui.caches_off),
+            C::DisableCaches => self.caches_stub(command),
             C::UserAgent(agent) => self.user_agent_stub(agent),
             C::NewDocument => self.new_document_stub(),
             C::OpenFile => self.open_file_stub(),
@@ -4637,7 +4646,8 @@ impl Browser {
 
     // A marked item (Disable Caches, the User Agent's) toggles its own
     // check as it is chosen on the Mac (muda's check item): the menus are
-    // told their state again, so each mark is the state's.
+    // told their state again, so each mark is the state's. Disable Caches
+    // is a stub on the Mac only (`wrapper::CAN_DISABLE_CACHES`).
     fn caches_stub(&self, command: ui::Command) {
         testlog::event!("stub", { "command": command.name() });
         self.show_menus();
@@ -4938,6 +4948,22 @@ is the source escaped whole into one `pre` (`markdown::Reach::source`).
 The view is given the content rules as a Markdown page's is, though it
 loads nothing they would judge.
 
+**Empty Caches** (D295) clears the disk and memory caches of every
+store: the saved store trusted pages share, as Clear Browsing Data…'s
+cache choice clears it (`clear_web_data`, "Clearing what trusted mode
+keeps"), and each running web page's own (`wrapper::clear_view_caches`:
+an untrusted page's store is its view's, D46). A page with no running
+view has no store to clear. It is logged as `caches-emptied` once every
+store has answered, with how many and whether all went well.
+
+**Disable Caches** (D295) is for the whole browser until quit, never
+saved: `disable_caches` keeps it (the UI's `caches_off`, which the menus'
+mark shows, and `Maker`'s, by which each new content view and Markdown
+view is made) and sets it on every running content view and Markdown
+view (`wrapper::set_caches_disabled`). Logged as `caches-disabled`, with
+the setting and the views set. On the Mac there is no public way to do
+it, so the item stays a stub there (`wrapper::CAN_DISABLE_CACHES`).
+
 ```rust
 struct PageSource {
     title: String,
@@ -4998,6 +5024,46 @@ impl Browser {
         self.apply();
     }
 
+    fn empty_caches(&self) {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let views: Vec<&WebView> = self.running.values().filter_map(|r| if let Running::Page(p) = r { Some(&p.view) } else { None }).collect();
+        let stores = views.len() + 1;
+        let (left, ok) = (Arc::new(AtomicUsize::new(stores)), Arc::new(AtomicBool::new(true)));
+        let answered = move |r: Result<(), String>| {
+            if let Err(e) = &r {
+                eprintln!("a cache couldn't be emptied: {e}");
+                ok.store(false, Ordering::SeqCst);
+            }
+            if left.fetch_sub(1, Ordering::SeqCst) == 1 {
+                testlog::event!("caches-emptied", { "stores": stores, "ok": ok.load(Ordering::SeqCst) });
+            }
+        };
+        for view in views {
+            wrapper::clear_view_caches(view, answered.clone());
+        }
+        self.maker.saved.clear(wrapper::WebData::Cache, answered);
+    }
+
+    fn disable_caches(&mut self, off: bool) {
+        self.ui.caches_off = off;
+        self.maker.caches_off.set(off);
+        let mut views = Vec::new();
+        for running in self.running.values() {
+            match running {
+                Running::Page(p) => views.push(&p.view),
+                Running::Markdown(m) => views.extend(m.preview.as_ref().map(|p| &p.view)),
+                Running::Source(s) => views.push(&s.view),
+                Running::Table(_) | Running::Launcher(_) | Running::Terminal(_) => {}
+            }
+        }
+        for view in &views {
+            wrapper::set_caches_disabled(view, off);
+        }
+        testlog::event!("caches-disabled", { "off": off, "views": views.len() });
+        self.show_menus();
+    }
+
     fn open_source(&mut self, id: &str, gen: u64, to: &wrapper::ViewSender, url: &str) -> bool {
         let Some(source) = self.sources.get(url) else { return false };
         let reach = viewer::markdown::Reach::source(&source.title, source.text.clone());
@@ -5024,6 +5090,7 @@ impl Browser {
             open_failed(id, "source page failed to load", e);
             return false;
         }
+        wrapper::set_caches_disabled(&view, self.maker.caches_off.get());
         self.running.insert(id.to_string(), Running::Source(SourceView { gen, view, _store: store, _reader: reader }));
         testlog::event!("entry-opened", { "entry": id, "kind": "source", "url": url });
         true
@@ -6255,6 +6322,7 @@ impl Maker {
         };
         wrapper::harden_content_view(&view);
         wrapper::set_developer_extras(&view, self.develop.get());
+        wrapper::set_caches_disabled(&view, self.caches_off.get());
         mock_capture(&view);
         if !kept && opener.is_none() {
             watch_store(&view, id);
@@ -6439,6 +6507,7 @@ impl Browser {
         self.maker.rules.add_to(&own);
         let store = self.maker.store_for(own, None);
         self.maker.governing.borrow_mut().insert(id.to_string(), Rc::downgrade(&store));
+        wrapper::set_caches_disabled(&view, self.maker.caches_off.get());
         serving.set_text(text);
         if let Err(e) = wrapper::load_url(&view, m.reach.page()) {
             open_failed(id, "markdown page failed to load", e);

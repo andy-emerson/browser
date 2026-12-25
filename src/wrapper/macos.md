@@ -2804,6 +2804,48 @@ unsafe fn archive_entry(object: &AnyObject, key: &str) -> Option<Retained<AnyObj
 }
 ```
 
+### Caches
+
+Empty Caches (D295) clears the caches of every store: the default store's
+by `SavedContext::clear` (as Clear Browsing Data… clears it), and each
+content view's own by `clear_view_caches`, the disk and memory caches of
+the view's configuration's `websiteDataStore` (an untrusted page's
+non-persistent store; a trusted page's, the default store, cleared twice
+over), by the same public call. WebKit reports no failure. Unchecked on
+a Mac.
+
+Disable Caches has no public call on macOS: WebKit's own switch for it
+(Safari's Develop menu item, the inspector's) is private, and wry uses
+none. Using it would widen D293's exception beyond the inspector items,
+which is the Human's to decide, so it isn't built here:
+`CAN_DISABLE_CACHES` is false, the item stays a stub on the Mac
+(`main.md`, "The Develop menu"), its mark unchecked, and
+`set_caches_disabled` does nothing.
+
+```rust
+pub const CAN_DISABLE_CACHES: bool = false;
+
+pub fn clear_view_caches(view: &WebView, done: impl FnOnce(Result<(), String>) + Send + 'static) {
+    use objc2_foundation::NSSet;
+    use objc2_web_kit::{WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache};
+    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+    let caches: [&NSString; 2] = unsafe { [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache] };
+    let types = NSSet::from_slice(&caches);
+    let done = Cell::new(Some(done));
+    let block = RcBlock::new(move || {
+        if let Some(done) = done.take() {
+            done(Ok(()));
+        }
+    });
+    unsafe {
+        let store = webview.configuration().websiteDataStore();
+        store.removeDataOfTypes_modifiedSince_completionHandler(&types, &NSDate::distantPast(), &block);
+    }
+}
+
+pub fn set_caches_disabled(_view: &WebView, _off: bool) {}
+```
+
 ## A page closing its window
 
 A page goes when its window goes (D113), as on Linux. WKWebView tells its

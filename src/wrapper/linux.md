@@ -3315,6 +3315,51 @@ pub fn page_source(view: &WebView, done: impl FnOnce(Option<Vec<u8>>) + 'static)
 }
 ```
 
+### Caches
+
+Empty Caches (D295) clears the caches of every store: the saved store's
+by `SavedContext::clear` (under "The saved store", as Clear Browsing
+Data… clears it), and each content view's own by `clear_view_caches`,
+the disk and memory caches of the view's context's website-data manager,
+as `clear` names them. An untrusted page's context is its own, made by
+wry for the view (incognito, D46), and its cache is in memory only; a
+trusted page's context is the saved store's, cleared twice over, which
+costs nothing. A view whose context or manager can't be had calls `done`
+with the error.
+
+Disable Caches (D295) is the context's cache model
+(`webkit_web_context_set_cache_model`): `DocumentViewer`, which WebKitGTK
+documents as disabling the cache completely, while caches are off, and
+`WebBrowser`, WebKitGTK's default, otherwise. `set_caches_disabled` sets
+it on a view's context; main sets it on every content view and every
+Markdown view as each is made, and on every running one as Disable
+Caches is chosen, so a context made later (each untrusted page's own)
+follows the setting too. That `DocumentViewer` keeps the network's disk
+cache from serving a page's resources, and not only the memory cache, is
+seen in the `caches` scenario: with caches off, every load asked the
+server again, trusted and untrusted. `CAN_DISABLE_CACHES` says the
+platform can do it.
+
+```rust
+pub const CAN_DISABLE_CACHES: bool = true;
+
+pub fn clear_view_caches(view: &WebView, done: impl FnOnce(Result<(), String>) + Send + 'static) {
+    use webkit2gtk::{WebsiteDataManagerExtManual, WebsiteDataTypes};
+    let caches = WebsiteDataTypes::DISK_CACHE.union(WebsiteDataTypes::MEMORY_CACHE);
+    match view.webview().context().and_then(|c| c.website_data_manager()) {
+        Some(manager) => manager.clear(caches, glib::TimeSpan(0), None::<&gio::Cancellable>, move |r| done(r.map_err(|e| e.to_string()))),
+        None => done(Err("the view's store has no website-data manager".to_string())),
+    }
+}
+
+pub fn set_caches_disabled(view: &WebView, off: bool) {
+    let model = if off { webkit2gtk::CacheModel::DocumentViewer } else { webkit2gtk::CacheModel::WebBrowser };
+    if let Some(context) = view.webview().context() {
+        context.set_cache_model(model);
+    }
+}
+```
+
 ## A page closing its window
 
 A page goes when its window goes, however it closes (D113). WebKit decides
