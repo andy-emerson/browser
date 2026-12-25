@@ -11,18 +11,23 @@
 //! call may be made only in the functions named below:
 //!
 //! - main calls `wrapper::set_developer_extras` only in `content_view` (a
-//!   content view as it is built) and `set_develop` (each running web
-//!   page's view, inside its `Running::Page` arm), `wrapper::show_inspector`
+//!   content view as it is built, only inside `if self.develop.get()`, so a
+//!   view made while Develop is off is never touched), which only
+//!   `open_page` and a page's new page (`open_new`) call, and `set_develop`
+//!   (each running web page's view, inside its `Running::Page` arm's
+//!   braces), `wrapper::show_inspector`
 //!   and `wrapper::page_source` only on `focused_web_page`'s view, which is
 //!   a `Running::Page`'s only, and `wrapper::developer_extras` only in the
 //!   test hooks' read (`log_devtools`);
 //! - the platforms touch the engine's switch and its inspector only in
 //!   those functions: WebKitGTK's `set_enable_developer_extras` and its
-//!   `inspector()`, the Mac's `developerExtrasEnabled` and `_inspector`.
+//!   `inspector()`, the Mac's `_setDeveloperExtrasEnabled:`, its reader,
+//!   `setInspectable:` and `_inspector`.
 //!
 //! So moving a call into the code of a trusted view, the Markdown viewer or
-//! a grid fails here. It doesn't check what the engine does with the
-//! setting: the `inspector` scenario reads it back from every view on Linux.
+//! a grid fails here. It is a check of the code's text, by its functions'
+//! names and braces, not of what runs: the `inspector` scenario backs it on
+//! Linux, reading the setting back from every view the browser has.
 
 use std::path::Path;
 
@@ -72,6 +77,25 @@ fn functions(code: &str) -> Vec<(String, usize, String)> {
     out
 }
 
+/// The text inside the braces that open at or after `from` in `code`.
+fn braced(code: &str, from: usize) -> &str {
+    let open = from + code[from..].find('{').expect("a brace");
+    let mut depth = 0;
+    for (i, b) in code.bytes().enumerate().skip(open) {
+        match b {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &code[open..=i];
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("unclosed brace")
+}
+
 /// The innermost function each occurrence of `needle` is in.
 fn callers(code: &str, needle: &str) -> Vec<String> {
     let fns = functions(code);
@@ -105,11 +129,14 @@ fn main_switches_developer_extras_on_content_views_only() {
 
     let content_view = body_of(&main, "content_view");
     assert!(content_view.contains("wrapper::build_content_view("), "content_view builds a content view");
+    let gate = content_view.find("if self.develop.get()").expect("content_view switches extras only while Develop is on");
+    assert!(braced(&content_view, gate).contains("wrapper::set_developer_extras(&view, true)"), "inside that gate");
+    assert_eq!(content_view.matches("set_developer_extras(").count(), 1);
+    assert_eq!(callers(&main, ".content_view("), ["open_new", "open_page"], "content views are made for web pages only");
 
     let set_develop = body_of(&main, "set_develop");
     let arm = set_develop.find("if let Running::Page(p) = running").expect("set_develop switches web pages' views only");
-    let call = set_develop.find("wrapper::set_developer_extras(&p.view").expect("on the web page's view");
-    assert!(arm < call, "the call is inside the Running::Page arm");
+    assert!(braced(&set_develop, arm).contains("wrapper::set_developer_extras(&p.view, on)"), "inside the Running::Page arm's braces");
     assert_eq!(set_develop.matches("set_developer_extras(").count(), 1);
 
     for user in ["inspect", "ask_source"] {
@@ -129,7 +156,10 @@ fn the_platforms_touch_the_inspector_only_in_its_functions() {
     assert_eq!(callers(&linux, ".inspector()"), ["show_inspector", "watch_inspector"]);
     assert_eq!(callers(&linux, "watch_inspector("), ["build_content", "watch_inspector"]);
     let mac = read("tangled/wrapper/macos.rs");
-    assert_eq!(callers(&mac, "developerExtrasEnabled"), ["developer_extras", "set_developer_extras"]);
+    assert_eq!(callers(&mac, "_setDeveloperExtrasEnabled"), ["set_developer_extras"]);
+    assert_eq!(callers(&mac, "_developerExtrasEnabled"), ["developer_extras"]);
+    assert_eq!(callers(&mac, "setInspectable"), ["set_developer_extras"]);
+    assert!(!mac.contains("\"developerExtrasEnabled\""), "no key-value coding of the private key: it would throw if dropped");
     assert_eq!(callers(&mac, "_inspector"), ["show_inspector"]);
     let shared = read("tangled/wrapper/mod.rs");
     for needle in ["set_developer_extras", "show_inspector", "developerExtrasEnabled", "_inspector", "set_enable_developer_extras"] {

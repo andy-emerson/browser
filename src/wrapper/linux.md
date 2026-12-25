@@ -3241,13 +3241,14 @@ first time attached to the view, inside it (`attach`; seen in the
 detached it (`open-window`). WebKitGTK can't open the inspector
 at a chosen tab (D294), so Show JavaScript Console opens it as it is, as
 Show Web Inspector does (`console` is unused here). It is logged as
-`inspector-shown`, with whether the inspector then has a view of its own
-(`web_view`, the inspector's page, which WebKit makes as it opens).
+`inspector-shown`, with whether the inspector then has its page
+(`frontend`: `web_view`, which WebKit makes as it opens) and whether it
+is attached.
 
 `watch_inspector` logs the inspector opening, attached or in its window
 (`attach`, `open-window`: `inspector-opened`, with which), and being
-brought to the front (`bring-to-front`, `inspector-front`), whoever
-asked: so a test can count the opens that a key makes. Each handler
+brought to the front (`bring-to-front`, `inspector-front`) and closed
+(`closed`, `inspector-closed`), whoever asked: so a test can count the opens that a key makes. Each handler
 answers `false`, leaving WebKit to do as it does. Ctrl+Shift+I is Show
 Web Inspector's key (`ui.md`), which the browser reads after the page
 (`keys_after_page`); with developer extras on, it opened the inspector
@@ -3266,7 +3267,7 @@ pub fn show_inspector(view: &WebView, _console: bool) {
     use webkit2gtk::WebInspectorExt;
     let Some(inspector) = view.webview().inspector() else { return };
     inspector.show();
-    crate::testlog::event!("inspector-shown", { "view": inspector.web_view().is_some(), "attached": inspector.is_attached() });
+    crate::testlog::event!("inspector-shown", { "frontend": inspector.web_view().is_some(), "attached": inspector.is_attached() });
 }
 
 fn watch_inspector(view: &WebView) {
@@ -3284,6 +3285,7 @@ fn watch_inspector(view: &WebView) {
         crate::testlog::event!("inspector-front", {});
         false
     });
+    inspector.connect_closed(|_| crate::testlog::event!("inspector-closed", {}));
 }
 ```
 
@@ -3302,16 +3304,27 @@ pub fn developer_extras(view: &WebView) -> bool {
 WebKit received them (`webkit_web_view_get_main_resource`, then
 `webkit_web_resource_get_data`, which answers on the main thread once
 the data is had), for Show Page Source (D294): the document as the
-server sent it, not the page as its scripts have changed it. A view with
-no main resource, or whose data can't be had, gives `None`.
+server sent it, not the page as its scripts have changed it. A resource
+whose response says it is over `max` bytes isn't read at all
+(`TooLarge`); one with no length said is read by WebKit, and refused if
+it is over `max`, before it is copied anywhere else. A view with no main
+resource, or whose data can't be had, gives `None`.
 
 ```rust
-pub fn page_source(view: &WebView, done: impl FnOnce(Option<Vec<u8>>) + 'static) {
+pub fn page_source(view: &WebView, max: u64, done: impl FnOnce(Result<Vec<u8>, mako::ui::SourceMissing>) + 'static) {
+    use mako::ui::SourceMissing;
     use webkit2gtk::WebResourceExt;
-    match view.webview().main_resource() {
-        Some(resource) => WebResourceExt::data(&resource, None::<&gio::Cancellable>, move |data| done(data.ok())),
-        None => done(None),
+    let Some(resource) = view.webview().main_resource() else { return done(Err(SourceMissing::None)) };
+    if resource.response().is_some_and(|r| r.content_length() > max) {
+        return done(Err(SourceMissing::TooLarge));
     }
+    WebResourceExt::data(&resource, None::<&gio::Cancellable>, move |data| {
+        done(match data {
+            Ok(bytes) if bytes.len() as u64 > max => Err(SourceMissing::TooLarge),
+            Ok(bytes) => Ok(bytes),
+            Err(_) => Err(SourceMissing::None),
+        })
+    })
 }
 ```
 

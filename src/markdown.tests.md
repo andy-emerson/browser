@@ -1257,8 +1257,9 @@ run. Its reach is named `/Source.txt`, titled as given, reads its text,
 and reaches nothing of the disk, as a new document's. Its page is the
 text escaped whole into one `pre`, never Markdown or HTML: a script, a
 tag, an image and a character reference show as written, and the page
-keeps the viewer's policy. A text over `MAX_BYTES` isn't shown. This
-fails if the source is parsed, can run or load anything, or reads a file.
+keeps the viewer's policy. A newline follows the `pre`'s tag, so a
+source's first blank line survives HTML's parsing. This fails if the
+source is parsed, can run or load anything, or reads a file.
 
 ```rust
 #[test]
@@ -1284,12 +1285,9 @@ fn a_page_source_is_shown_as_text_and_reaches_nothing() {
     let body = html.split("<main>").nth(1).unwrap_or_default();
     assert_eq!(
         body,
-        "\n<pre class=\"source\">&lt;script&gt;alert(1)&lt;/script&gt;\n&lt;img src=x onerror=y&gt; &amp;amp; # Not a heading\n</pre>\n</main></body></html>\n"
+        "\n<pre class=\"source\">\n&lt;script&gt;alert(1)&lt;/script&gt;\n&lt;img src=x onerror=y&gt; &amp;amp; # Not a heading\n</pre>\n</main></body></html>\n"
     );
     assert!(html.contains("<title>Source of x</title>") && html.contains(CSP) && html.contains("<body class=\"source\">"), "{html}");
-    let large = "x".repeat(MAX_BYTES as usize + 1);
-    let (html, links) = Reach::source("big", large.into()).render_and_links();
-    assert!(html.contains("too large to show") && !html.contains("xxxx") && links.is_empty(), "{}", &html[..200]);
 }
 ```
 

@@ -2512,6 +2512,11 @@ def make_handler(port):
                         "encodeURIComponent(navigator.userAgent);</script>ua")
                 self._send(200, "text/html", body.encode(), {"Cache-Control": "no-store"})
                 return
+            if path == "/big-page":
+                # Show Page Source's limit: a page of 5 MiB, its length said,
+                # nearly all of it one comment, so the page is quick to load.
+                self._send(200, "text/html", b"<!doctype html><title>big</title><!--" + b"x" * (5 << 20) + b"-->big")
+                return
             if path == "/ua-report":
                 self._send(200, "text/plain", b"ok", {"Cache-Control": "no-store"})
                 return

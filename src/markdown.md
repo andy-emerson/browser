@@ -1335,10 +1335,12 @@ Markdown or HTML: it is escaped whole into one `pre` (`source_html`), so
 the page's markup is shown, never run or drawn, and it names nothing for
 the view to load. Its reach is a new document's (no file, no folder:
 nothing of the disk is ever read), named `/Source.txt`, with its title
-and its text; its read is that text, and a text over `MAX_BYTES` (4
-MiB, the viewer's own limit) is shown as too large, as a file is. A
-source that isn't UTF-8 is shown with each bad byte as U+FFFD, as a
-Markdown file is: the page's own character set isn't read.
+and its text; its read is that text. A source over `MAX_BYTES` (4 MiB,
+the viewer's own limit) is never read into one: main refuses it by its
+bytes (`main.md`, "The Develop menu"). A source that isn't UTF-8 is
+shown with each bad byte as U+FFFD, as a Markdown file is: the page's
+own character set isn't read, so a page in another one shows garbled
+past ASCII.
 
 A new document's reach (`Reach::new_document`) has no file and no
 folder (`new`): it is named `/Untitled.md`, which gives the page its
@@ -2219,16 +2221,14 @@ fn page_html_as(title: &str, class: &str, body: &str) -> String {
 `source_html` is a page's source as the page shows it: the same head
 (the policy, no referrer, light and dark), the text escaped whole into
 one `pre` across the page's width, lines wrapped, so `<`, `>` and `&`
-show as written. A text over `MAX_BYTES` is not shown, as a file that
-large isn't.
+show as written. A newline follows the `pre`'s tag, which HTML's parser
+drops, so a source that starts with a blank line keeps it. The size
+limit is main's, on the bytes (`main.md`, "The Develop menu").
 
 ```rust
 fn source_html(title: &str, text: &str) -> String {
-    if text.len() as u64 > MAX_BYTES {
-        return page_html(title, "<p>This source is too large to show: it is over 4 MB.</p>\n");
-    }
     let mut body = String::with_capacity(text.len() + 64);
-    body.push_str("<pre class=\"source\">");
+    body.push_str("<pre class=\"source\">\n");
     for c in text.chars() {
         match c {
             '&' => body.push_str("&amp;"),

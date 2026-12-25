@@ -2690,22 +2690,30 @@ of the browser's own views (D220). Apple's public call
 menu inspect an app's page; opening the inspector from the browser's
 menu needs two undocumented calls, the ones wry 0.57.1 makes with its
 `devtools` feature (`wkwebview/mod.rs`, its builder and
-`open_devtools`): the `developerExtrasEnabled` key of `WKPreferences`
-(set by key-value coding) and `-[WKWebView _inspector]`, whose object
-`show`s the inspector. They are private API, used here as an exception
+`open_devtools`): the developer extras of `WKPreferences` (wry sets its
+`developerExtrasEnabled` key by key-value coding; here its private
+setter, `_setDeveloperExtrasEnabled:`, is called instead, since a key a
+future macOS drops would throw, and an Objective-C exception can't
+unwind through Rust) and `-[WKWebView _inspector]`, whose object `show`s
+the inspector. They are private API, used here as an exception
 to D160's and D170's rule of public API only (D293, the Human's ruling of
 2026-12-24): for the Develop menu's inspector items only, and only on
 content views. wry's `devtools` feature stays off, so no view of ours is
 built with them (`tests/no_devtools.rs`); `tests/devtools_pages_only.rs`
 holds these calls to the content views' code. If Apple changes or
 removes them, the items stop working and nothing else does: each call is
-made only where the object answers its selector (`respondsToSelector:`).
+made only where the object answers its selector (`respondsToSelector:`),
+and none is made while Show Develop menu is off (main never calls
+`set_developer_extras` for a view made then).
 
-`set_developer_extras` switches `developerExtrasEnabled` on a content
-view's preferences, which are the view's own (`build_content`, above), as
-Show Develop menu turns on or off and on each content view made while it
-is on, as on Linux. WebKit's right-click menu then has Inspect Element
-on a web page while Develop is on (unchecked on a Mac).
+`set_developer_extras` switches the developer extras on a content view's
+preferences, which are the view's own (`build_content`, above), as Show
+Develop menu turns on or off and on each content view made while it is
+on, as on Linux. With them it sets the view's `inspectable` (public,
+macOS 13.3, where the view answers `setInspectable:`), which wry sets
+beside them and which the inspector may need on that SDK; it is cleared
+again as Develop turns off. WebKit's right-click menu then has Inspect
+Element on a web page while Develop is on (unchecked on a Mac).
 
 `show_inspector` asks the view for its inspector and shows it. Show
 JavaScript Console (`console`) calls the inspector's `showConsole`,
@@ -2718,8 +2726,12 @@ pub fn set_developer_extras(view: &WebView, on: bool) {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
     unsafe {
         let preferences = webview.configuration().preferences();
-        let value = objc2_foundation::NSNumber::numberWithBool(on);
-        let _: () = msg_send![&*preferences, setValue: &*value, forKey: ns_string!("developerExtrasEnabled")];
+        if preferences.respondsToSelector(sel!(_setDeveloperExtrasEnabled:)) {
+            let _: () = msg_send![&*preferences, _setDeveloperExtrasEnabled: on];
+        }
+        if webview.respondsToSelector(sel!(setInspectable:)) {
+            let _: () = msg_send![&*webview, setInspectable: on];
+        }
     }
 }
 
@@ -2738,11 +2750,15 @@ pub fn show_inspector(view: &WebView, console: bool) {
             let _: () = msg_send![&*inspector, show];
         }
     }
-    crate::testlog::event!("inspector-shown", { "view": true });
+    crate::testlog::event!("inspector-shown", { "frontend": null, "attached": null });
 }
 ```
 
-In a test-hooks build, `developer_extras` reads the key back (unchecked
+`inspector-shown` is logged as on Linux, with its two fields unknown
+here (`null`): `_WKInspector` gives no public word of its page or place.
+
+In a test-hooks build, `developer_extras` reads the switch back by its
+private getter, where the preferences answer it, else false (unchecked
 on a Mac; the scenarios that read it are Linux's).
 
 ```rust
@@ -2751,35 +2767,48 @@ pub fn developer_extras(view: &WebView) -> bool {
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
     unsafe {
         let preferences = webview.configuration().preferences();
-        let value: Option<Retained<AnyObject>> = msg_send![&*preferences, valueForKey: ns_string!("developerExtrasEnabled")];
-        value.is_some_and(|v| msg_send![&*v, boolValue])
+        preferences.respondsToSelector(sel!(_developerExtrasEnabled)) && msg_send![&*preferences, _developerExtrasEnabled]
     }
 }
 ```
 
 `page_source` hands `done` the bytes of the page's main resource, for
 Show Page Source, the same new lane as on Linux (D294): public API has no
-call for a resource's data, but `createWebArchiveDataWithCompletionHandler:`
-(macOS 11) gives the page as a web archive, a property list whose
-`WebMainResource` holds the main resource's bytes as WebKit received them
-(`WebResourceData`). The archive is read with Foundation's property-list
-reader (`main_resource_data`), and anything not of that shape gives
-`None`, as an error does. Unchecked on a Mac: all of it, written from
-Apple's documentation and the web archive's published layout.
+call for a resource's data (objc2-web-kit 0.3 binds none lighter), but
+`createWebArchiveDataWithCompletionHandler:` (macOS 11) gives the page
+as a web archive, a property list whose `WebMainResource` holds the main
+resource's data (`WebResourceData`). The archive is read with
+Foundation's property-list reader (`main_resource_data`); an archive
+with no main resource's data, or an error, gives `None`, and main says
+so in a notice. The archive holds every subresource too, so the whole
+of it is made before the main resource's size is known; one whose main
+resource is over `max` gives `TooLarge`.
+
+Unchecked on a Mac, for the Agent to check there: that `WebResourceData`
+is the bytes as the server sent them, not WebKit's re-serialization of
+the document (Safari's own archives suggest the former, unconfirmed);
+what a non-HTML page (a plain-text file, an image, JSON) gives, which
+WebKit may not archive at all (then the notice says there is no
+source); and the cost on a page with large subresources.
 
 ```rust
-pub fn page_source(view: &WebView, done: impl FnOnce(Option<Vec<u8>>) + 'static) {
+pub fn page_source(view: &WebView, max: u64, done: impl FnOnce(Result<Vec<u8>, mako::ui::SourceMissing>) + 'static) {
+    use mako::ui::SourceMissing;
     let webview: Retained<WKWebView> = Retained::into_super(view.webview());
     let done = Cell::new(Some(done));
     let block = RcBlock::new(move |data: *mut NSData, _error: *mut NSError| {
         let Some(done) = done.take() else { return };
-        let bytes = if data.is_null() { None } else { main_resource_data(unsafe { &*data }) };
-        done(bytes);
+        let main = if data.is_null() { None } else { main_resource_data(unsafe { &*data }) };
+        done(match main {
+            Some(main) if main.length() as u64 > max => Err(SourceMissing::TooLarge),
+            Some(main) => Ok(main.to_vec()),
+            None => Err(SourceMissing::None),
+        });
     });
     unsafe { webview.createWebArchiveDataWithCompletionHandler(&block) };
 }
 
-fn main_resource_data(archive: &NSData) -> Option<Vec<u8>> {
+fn main_resource_data(archive: &NSData) -> Option<Retained<NSData>> {
     use objc2_foundation::{NSPropertyListMutabilityOptions, NSPropertyListSerialization};
     unsafe {
         let list = NSPropertyListSerialization::propertyListWithData_options_format_error(
@@ -2791,7 +2820,7 @@ fn main_resource_data(archive: &NSData) -> Option<Vec<u8>> {
         let main = archive_entry(&list, "WebMainResource")?;
         let data = archive_entry(&main, "WebResourceData")?;
         let is_data: bool = msg_send![&*data, isKindOfClass: objc2::class!(NSData)];
-        is_data.then(|| Retained::cast_unchecked::<NSData>(data).to_vec())
+        is_data.then(|| Retained::cast_unchecked::<NSData>(data))
     }
 }
 

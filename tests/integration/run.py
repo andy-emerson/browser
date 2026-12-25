@@ -21164,7 +21164,11 @@ def scenario_inspector():
     5. The launcher, the terminal, the Markdown page and the grid: each
        inspector command is inert (command-inert), and their views read
        developer extras off.
-    6. Develop turned off: the web page's view is switched off again.
+    6. Develop turned off: the web page's view is switched off again, and
+       the inspector open on it stays open (no inspector-closed after it
+       opened: WebKitGTK reports one as it first makes the inspector).
+    7. Develop on again, a 5 MiB page (its length said): Show Page Source
+       opens nothing, and a notice says the source is too large.
 
     Fails on the code before: the inspector items reach a stub and no
     view is ever switched on."""
@@ -21258,6 +21262,16 @@ def scenario_inspector():
             return
         seen["switched off"] = logged(lambda e: e["event"] == "developer-extras" and e["detail"]["on"] is False, "extras off", after=t)
         seen["off again"] = probe(st, "off again")
+        watch_on(t, 1.0)  # the subject: the open inspector isn't closed
+        opened = (seen.get("key window") or {}).get("t", 0)
+        seen["closed"] = [e for e in events(CURRENT["log"]) if e["event"] == "inspector-closed" and e["t"] > opened]
+        t = time.time()
+        if not (settings_step(st, {"type": "develop", "on": True}) and go(st, "http://localhost:8080/big-page")):
+            return
+        t = time.time()
+        st.send("command", "show-page-source")
+        seen["big"] = logged(lambda e: e["event"] == "page-source", "the big page's source refused", after=t)
+        seen["big notice"] = logged(is_event("notice-added", kind="source-not-shown"), "its notice", after=t)
         seen["end"] = True
 
     steps_run(None, drive, data_dir=data)
@@ -21304,6 +21318,10 @@ def scenario_inspector():
     oa = seen.get("off again") or {}
     check(f"{label}: Develop off: the web page's view is switched off again",
           bool(seen.get("switched off")) and oa.get(("e1", "page")) is False and not any(oa.values()), oa)
+    check(f"{label}: ... and the inspector open on it stays open", seen.get("closed") == [], seen.get("closed"))
+    big = (seen.get("big") or {}).get("detail") or {}
+    check(f"{label}: a page's source over 4 MB opens nothing, and a notice says so",
+          big.get("url") is None and big.get("missing") == "TooLarge" and bool(seen.get("big notice")), (big, seen.get("big notice")))
 
 
 def scenario_caches():

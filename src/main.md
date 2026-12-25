@@ -4904,32 +4904,48 @@ they act on is the focused page's content view.
 only while its developer extras are on, and every view is built with them
 off (`tests/no_devtools.rs`). `set_develop` switches them on every
 running web page's view as Show Develop menu turns on, and off as it
-turns off (`wrapper::set_developer_extras`), and `Maker` makes each new
-content view with them as the setting says (`content_view`, a new
-page's included): so while Develop is on, a web page's right-click menu
+turns off (`wrapper::set_developer_extras`), and `Maker` switches them on
+for each new content view made while it is on (`content_view`, a new
+page's included); a view made while it is off is never touched, so on
+the Mac the private switch (D293) is never used by someone who never
+turns Develop on: so while Develop is on, a web page's right-click menu
 has the engine's Inspect Element, and no view of the browser's own ever
 does. It is logged as `developer-extras`, with the setting and the
 number of views switched. An inspector already open stays open as
-Develop turns off, as Safari's does when its Develop menu is hidden.
+Develop turns off, as Safari's does when its Develop menu is hidden
+(seen on Linux in the `inspector` scenario; unchecked on a Mac).
 
 **Show Web Inspector** and **Show JavaScript Console** open the engine's
 inspector for the page (`inspect`, `wrapper::show_inspector`): on the
-Mac Console opens it at its console (D293); WebKitGTK can't open a chosen
-tab, so on Linux Console opens it as it is (D294).
+Mac Console opens it at its console where the inspector answers
+`showConsole`, and as it is otherwise (D293); WebKitGTK can't open a
+chosen tab, so on Linux Console opens it as it is (D294). A known limit
+(unchecked): the inspector's console runs in a world the user picks,
+and if it lists Mako's isolated worlds (the anchoring script's, D127),
+the user can reach their two handlers (`makoGuard`, `makoBackground`)
+from it: the user's own power over their own browser; no Mako page's
+channel is opened to the page.
 
 **Show Page Source** opens the page's source in a new lane (D294,
 Chrome's and Epiphany's form): `ask_source` asks the engine for the
-main resource's bytes (`wrapper::page_source`), which come back as the
-page's `ViewEvent::Source`; `source_read` keeps them, as text, under a
+main resource's bytes (`wrapper::page_source`), at most `MAX_BYTES` (4
+MiB, the viewer's limit, counted in bytes before anything is copied or
+decoded), which come back as the page's `ViewEvent::Source`; `source_read` keeps them, as text, under a
 new address of the run's own (`markdown::source_page`, the first number
 not held), and opens it in a new lane, placed and selected as New
 places one (`open_lane`'s way), titled "Source of" and the page's title
 or, with none, its address. The text is the bytes as the server sent
-them, read as UTF-8 (a bad byte shows as U+FFFD), not the page as its
-scripts have changed it. It is logged as `page-source`, with the new
+them, read as UTF-8, not the page as its scripts have changed it: a
+page in another character set shows its bytes past ASCII garbled, each
+bad byte as U+FFFD (its declared charset isn't read). It is logged as `page-source`, with the new
 address, the bytes' length and the text's first 256 characters (read
-only where the test log is on). A page with no main resource opens
-nothing, logged as `page-source` with no address.
+only where the test log is on). Where no source comes, nothing opens
+and a notice says why (`ui::NoticeKind::SourceNotShown`): a page still
+loading isn't asked (`wrapper::is_loading`; the engine gives a resource's
+data only once it has all of it, so a document that never finishes
+would never answer), and a page the engine has no source for, or whose
+source is over the limit, is told so. Logged as `page-source` with no
+address and why.
 
 The lane is a web page in the navigator, whose address opens nothing
 but its source, and only this run (`markdown::made_this_run`): it isn't
@@ -5004,17 +5020,24 @@ impl Browser {
         wrapper::show_inspector(&p.view, console);
     }
 
-    fn ask_source(&self) {
+    fn ask_source(&mut self) {
         let Some((id, p)) = self.focused_web_page() else { return };
         testlog::event!("page-source-asked", { "entry": id });
+        if wrapper::is_loading(&p.view) {
+            return self.source_read(&id, Err(ui::SourceMissing::Loading));
+        }
         let to = wrapper::ViewSender::new(&id, p.gen, self.proxy.clone());
-        wrapper::page_source(&p.view, move |bytes| to.send(ViewEvent::Source(bytes)));
+        wrapper::page_source(&p.view, viewer::markdown::MAX_BYTES, move |bytes| to.send(ViewEvent::Source(bytes)));
     }
 
-    fn source_read(&mut self, id: &str, bytes: Option<Vec<u8>>) {
-        let Some(bytes) = bytes else {
-            testlog::event!("page-source", { "entry": id, "url": null });
-            return;
+    fn source_read(&mut self, id: &str, bytes: Result<Vec<u8>, ui::SourceMissing>) {
+        let bytes = match bytes {
+            Ok(bytes) => bytes,
+            Err(why) => {
+                testlog::event!("page-source", { "entry": id, "url": null, "missing": format!("{why:?}") });
+                self.notify(ui::NoticeKind::SourceNotShown(why));
+                return;
+            }
         };
         let Some(page) = self.ui.rows.page(id) else { return };
         let name = if page.title.is_empty() { page.url.clone() } else { page.title.clone() };
@@ -6345,7 +6368,9 @@ impl Maker {
             }
         };
         wrapper::harden_content_view(&view);
-        wrapper::set_developer_extras(&view, self.develop.get());
+        if self.develop.get() {
+            wrapper::set_developer_extras(&view, true);
+        }
         wrapper::set_caches_disabled(&view, self.caches_off.get());
         mock_capture(&view);
         if !kept && opener.is_none() {

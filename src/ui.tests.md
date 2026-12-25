@@ -7036,6 +7036,7 @@ fn a_notices_settings_names_the_tab_its_setting_is_on() {
         NoticeKind::TableNotFiltered("t".into()),
         NoticeKind::DownloadNotAllowed("Downloads".into()),
         NoticeKind::DownloadUnanswered("Downloads".into()),
+        NoticeKind::SourceNotShown(SourceMissing::TooLarge),
     ];
     let which = |k: &NoticeKind| match k {
         NoticeKind::TrustAtLaunch => 0,
@@ -7052,8 +7053,9 @@ fn a_notices_settings_names_the_tab_its_setting_is_on() {
         NoticeKind::TableNotFiltered(_) => 11,
         NoticeKind::DownloadNotAllowed(_) => 12,
         NoticeKind::DownloadUnanswered(_) => 13,
+        NoticeKind::SourceNotShown(_) => 14,
     };
-    assert_eq!(every.iter().map(which).collect::<Vec<_>>(), (0..14).collect::<Vec<_>>(), "one of each kind");
+    assert_eq!(every.iter().map(which).collect::<Vec<_>>(), (0..15).collect::<Vec<_>>(), "one of each kind");
     let mut checked = 0;
     for kind in every.iter().filter(|k| k.actions().contains(&NoticeAction::Settings)) {
         let want = match kind {

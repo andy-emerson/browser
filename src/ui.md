@@ -3893,6 +3893,10 @@ Today's kinds:
   the same reasons and with the same texts as `TableNotSorted`. The grid
   stays as it was: its rows, its order, and the bar's text. A filter
   whose text is wrong isn't a notice; the grid's bar says it.
+- **`SourceNotShown`**: Show Page Source opened nothing (D294), and its
+  text says why (`SourceMissing::sentence`): the page is still loading,
+  it has no source the engine can give, or its source is over the
+  viewer's 4 MB. Acknowledge-only.
 
 - **`DownloadNotAllowed`**: macOS refused Mako the folder a download
   was to go to (`DownloadFailure::NotAllowed`, B134), so the download
@@ -3955,6 +3959,7 @@ pub enum NoticeKind {
     FileLinkAsk { page: String, seq: u64, site: String, shown: String },
     TableNotSorted(String),
     TableNotFiltered(String),
+    SourceNotShown(SourceMissing),
     DownloadNotAllowed(String),
     DownloadUnanswered(String),
 }
@@ -3969,6 +3974,23 @@ pub enum NoticeAction {
     OpenLink,
     Dismiss,
     PrivacySettings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceMissing {
+    Loading,
+    None,
+    TooLarge,
+}
+
+impl SourceMissing {
+    pub fn sentence(self) -> &'static str {
+        match self {
+            SourceMissing::Loading => "The page is still loading. Its source can be shown once it has loaded.",
+            SourceMissing::None => "The engine has no source for this page.",
+            SourceMissing::TooLarge => "This page's source is too large to show: it is over 4 MB.",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4031,6 +4053,7 @@ impl NoticeKind {
             NoticeKind::FileLinkAsk { .. } => "A page links to a file on this computer",
             NoticeKind::TableNotSorted(_) => "A table couldn't be sorted",
             NoticeKind::TableNotFiltered(_) => "A table couldn't be filtered",
+            NoticeKind::SourceNotShown(_) => "A page's source couldn't be shown",
             NoticeKind::DownloadNotAllowed(_) => "A download wasn't allowed",
             NoticeKind::DownloadUnanswered(_) => "A download ended while macOS asked",
         }
@@ -4058,6 +4081,7 @@ impl NoticeKind {
             ),
             NoticeKind::FileLinkAsk { site, shown, .. } => format!("{site} links to {shown}. Open it?"),
             NoticeKind::TableNotSorted(text) | NoticeKind::TableNotFiltered(text) => text.clone(),
+            NoticeKind::SourceNotShown(why) => why.sentence().to_string(),
             NoticeKind::DownloadNotAllowed(folder) => format!(
                 "Mako isn't allowed to save to {folder}. Allow Mako in System Settings, Privacy & Security, Files and Folders, then download again."
             ),
@@ -4117,6 +4141,7 @@ impl NoticeKind {
             | NoticeKind::FileLinkAsk { .. }
             | NoticeKind::TableNotSorted(_)
             | NoticeKind::TableNotFiltered(_)
+            | NoticeKind::SourceNotShown(_)
             | NoticeKind::DownloadNotAllowed(_)
             | NoticeKind::DownloadUnanswered(_) => SettingsTab::General,
         }
@@ -4165,6 +4190,7 @@ impl NoticeKind {
             NoticeKind::FileLinkAsk { .. } => "file-link-ask",
             NoticeKind::TableNotSorted(_) => "table-not-sorted",
             NoticeKind::TableNotFiltered(_) => "table-not-filtered",
+            NoticeKind::SourceNotShown(_) => "source-not-shown",
             NoticeKind::DownloadNotAllowed(_) => "download-not-allowed",
             NoticeKind::DownloadUnanswered(_) => "download-unanswered",
         }

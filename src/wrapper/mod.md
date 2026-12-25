@@ -591,8 +591,8 @@ What a page's view or shell reports:
   if its name still leads to itself, or the refusal (main's
   `open_page`).
 - `Source`: the bytes of the page's main resource, as the engine read
-  them for Show Page Source (`page_source`, D294), or `None` if it had
-  none.
+  them for Show Page Source (`page_source`, D294), or why there are none
+  (`ui::SourceMissing`).
 - `SignInSent`: a name and password typed in an address were just sent,
   answering the page's request for a sign-in (`ui::ViewNavigator`'s
   `typed_sign_in`): the site as the address names it and the user name as
@@ -646,7 +646,7 @@ pub enum ViewEvent {
     FileBehind { link: String, file: String },
     FileChecked { url: String, refused: Option<ui::Refused> },
     SignInSent { site: String, name: String },
-    Source(Option<Vec<u8>>),
+    Source(Result<Vec<u8>, ui::SourceMissing>),
 }
 ```
 
@@ -1495,8 +1495,9 @@ right-click menu then showed WebKit's Inspect Element (B52, on a Mac;
 WebKitGTK's the same). `tests/no_devtools.rs` holds every view's builder
 to it. The engine's inspector reaches a content view only through the
 Develop menu: main switches the view's developer extras on after it is
-built, while Show Develop menu is on (`set_developer_extras`, by
-platform; `main.md`, "The Develop menu"), and never on any other view. It is built with no URL: nothing loads
+built, only while Show Develop menu is on (`set_developer_extras`, by
+platform; `main.md`, "The Develop menu"), and never on any other view; a
+view made while it is off is never switched at all. It is built with no URL: nothing loads
 until `main.rs` navigates it, after it has hardened the view and attached
 the content rules, and after the hooks below are in place. A view built on
 its opener is the exception: the engine loads the new page in it once the
