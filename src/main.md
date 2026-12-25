@@ -4499,7 +4499,10 @@ Close row never comes from Settings, so it still closes a lane.
   its shell as for any terminal ("A terminal": the Shell setting, the
   font and size), and saves. It is a Develop command: with Show Develop
   menu off it does nothing, and the terminals open or saved stay as
-  they are.
+  they are. Its key reaches it from a page and the launcher; from inside
+  a terminal on Linux the key is the shell's, as every key is there
+  (D166; the ☰ menu still has it), while on the Mac ⌥⌘T, a ⌘ key, goes to
+  the menus first and works from a terminal too.
 - **New Document** (D290) makes a new, empty Markdown document in Edit,
   in the launcher's place when a launcher is the active viewer (the
   empty view's too), else in a new lane, first and selected

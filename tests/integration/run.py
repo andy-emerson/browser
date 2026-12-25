@@ -5375,10 +5375,11 @@ def with_setup(steps, drive, takes_steps=True):
 
 # Terminals are made by Open Terminal (D289): a Develop command, so the
 # harness first turns Show Develop menu on (the Settings window's own
-# `develop` message, saved in the data folder's settings.toml, once per
-# launch), then opens the ☰ menu (the bar's toggle-menu) and sends its
-# command, as a click on the item does (make_terminal, new_terminal). The
-# terminal is a new lane first in the list, selected.
+# `develop` message, saved in the data folder's settings.toml), then opens
+# the ☰ menu (the bar's toggle-menu) and sends its command, as a click on
+# the item does (make_terminal, new_terminal). So every scenario that
+# makes a terminal runs with Develop on from then. The terminal is a new
+# lane first in the list, selected.
 #
 # The launcher's elements are found with a live step:
 #
@@ -5459,16 +5460,16 @@ def search_box(st, what, timeout=WAIT):
 
 def develop_on(st):
     """Turns Show Develop menu on (the Settings window's `develop`
-    message), once per launch, and waits for the menus to be told.
-    Returns whether it is on."""
-    if CURRENT.get("develop") == CURRENT.get("log"):
-        return True
+    message) and waits for the menus to be told. Returns whether it is
+    on. It is sent each time, never taken as on from before, so a
+    scenario that turned Develop off can make a terminal again. Every
+    scenario that makes a terminal (make_terminal, new_terminal) so runs
+    with Develop on from then, saved in its data folder's settings.toml."""
     t = time.time()
     if not (settings_step(st, {"type": "develop", "on": True})
             and logged(lambda e: e["event"] == "menus" and e["detail"].get("develop") is True,
                        "the menus told Develop is on", after=t)):
         return False
-    CURRENT["develop"] = CURRENT.get("log")
     return True
 
 
@@ -5813,11 +5814,15 @@ def end_shell(fifo, pid):
         os.close(fd)
 
 
-# s from a shell's end to the second Open Terminal, {it ran first: span}: 54ff932's
-# second Open Terminal was at 6.2 s; a shell that ran ended 3 s after it started (at
-# 3 s or later), one that ended at once could end at once.
+# The spans in which no terminal may be made by itself, {it ran first:
+# span}: from a shell's end to the second Open Terminal, then from that to
+# the run's end. They are 54ff932's, measured for its sequence (the
+# second terminal then made by New at 6.2 s, a shell that ran ending 3 s
+# after it started, one that ended at once at once, the run ending at
+# 8 s), and kept for Open Terminal's without being measured again: they
+# are how long nothing must appear, not how long Open Terminal takes.
 RESPAWN_WINDOW = {True: 3.2, False: 6.2}
-AFTER_NEW_WINDOW = 1.8  # s from the second Open Terminal to the run's end (54ff932: 6.2 s to 8 s)
+AFTER_NEW_WINDOW = 1.8  # s from the second Open Terminal to the run's end
 
 
 def shell_end_run(label, shell, pidfile=None, fifo=None):
@@ -9772,6 +9777,9 @@ TERMINAL_KEYS = [
     # T5's: Find, Print, the zoom (xterm.js sends nothing for Ctrl with =, - or 0).
     ("ctrl+f", True), ("ctrl+p", True), ("ctrl+shift+g", False), ("ctrl+equal", False), ("ctrl+minus", False),
     ("ctrl+0", False),
+    # Open Terminal's key (D289), Develop on (new_terminal turns it on): on
+    # Linux a terminal takes it too (D166), so no terminal is opened.
+    ("ctrl+shift+grave", False),
 ]
 
 
@@ -11716,9 +11724,9 @@ def scenario_active_viewer():
     while active, hollow otherwise). Nothing is dimmed. Followed through:
     a real click on each page of a row of three; a real click on each
     pill (F14: a pair's right pill showed the left page); a row selected
-    (the focus on its first page); the active page closed; a launcher
-    turned terminal (O16: the terminal takes the keyboard at once, real
-    keys typed with no click reach its shell); and the terminal joining a
+    (the focus on its first page); the active page closed; a terminal
+    made by Open Terminal (D289; O16: the terminal takes the keyboard at
+    once, real keys typed with no click reach its shell); and the terminal joining a
     row and losing and regaining the focus to clicks."""
     data = WORK / f"active-{time.time_ns()}"
     write_rows(data, [(f"e{int(p[1:]) + 1}", (p, f"http://localhost:8080/bright?n={n}", "page"), None)
@@ -11842,7 +11850,7 @@ def scenario_active_viewer():
         xdo("key", "Return")
         seen["typed"] = screen_until(st, lambda s: "o16-42" in s, "the typed command's output")
         seen["typed_inputs"] = [e for e in events(latest_log(before)) if e["event"] == "terminal-input" and e["t"] >= t]
-        got = state(st, "launcher to terminal", term, "terminal", tp)
+        got = state(st, "open terminal", term, "terminal", tp)
         seen.setdefault("kinds", []).append(("terminal", kind_icons(st, "kind terminal", lambda e: e["terminal"] is True, tp)))
         # The terminal joins row e2 [e1, e5]: it takes the focus there (D179).
         row = [e["detail"] for e in events(latest_log(before)) if e["event"] == "pane"][-1]
@@ -25131,18 +25139,17 @@ def scenario_home():
 
     log = steps_run(None, terminal_run, data_dir=data, extra={"MAKO_TEST_SHELL": BASH})
     ev = events(log)
-    t_home, t_again = seen.get("t_home"), seen.get("t_again")
+    t_home = seen.get("t_home")
     check(f"{label}: Home is greyed in the empty view (nothing to turn into home), and still there (D121)",
           home_state(seen.get("empty")) == "disabled", home_state(seen.get("empty")))
     check(f"{label}: Home is enabled on a terminal", home_state(seen.get("terminal")) == "enabled",
           home_state(seen.get("terminal")))
-    stopped = [e["detail"]["entry"] for e in ev if e["event"] == "entry-stopped" and t_home is not None
-               and t_home <= e["t"] < (t_again or float("inf"))]
+    stopped = [e["detail"]["entry"] for e in ev if e["event"] == "entry-stopped" and t_home is not None and t_home <= e["t"]]
     check(f"{label}: from a terminal: its view and shell end", stopped == ["e1"], stopped)
     addr = (seen.get("address") or {}).get("detail") or {}
     check(f"{label}: from a terminal: the bar shows the launcher in its place (no terminal, its field open)",
           addr.get("empty") is True and addr.get("terminal") is False, addr)
-    pane = last_pane(ev, t_home, t_again) if t_home is not None else None
+    pane = last_pane(ev, t_home) if t_home is not None else None
     check(f"{label}: from a terminal: the pane shows row e2 as New's launcher",
           pane_row_pages(pane, "e2") == [("e1", "New", "Launcher")], pane_row_pages(pane, "e2"))
 
