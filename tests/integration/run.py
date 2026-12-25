@@ -20933,8 +20933,9 @@ def scenario_develop_menu():
        header goes back to Develop, the keyboard on the User Agent row. A
        real click on Empty Caches runs its stub and closes the menu.
        Keyboard Shortcuts lists the Develop keys among a page's. The keys
-       now reach their stubs: Ctrl+Shift+I, Ctrl+Shift+J, Ctrl+U and
-       Ctrl+Shift+`.
+       now reach their commands: Ctrl+Shift+I, Ctrl+Shift+J, Ctrl+U and
+       Ctrl+Shift+` (what the inspector items do is the `inspector`
+       scenario's).
     3. On the launcher (New lane), Develop on: Develop shows no inspector
        item (D220: web pages only), and Ctrl+Shift+I does nothing there.
     4. File holds New Document and Open File… on the launcher, each
@@ -21024,7 +21025,8 @@ def scenario_develop_menu():
         for name, key, command in keys:
             t = time.time()
             xdo("key", key)
-            seen[f"on {name}"] = stub_after(command, t, f"{key}'s stub, Develop on")
+            seen[f"on {name}"] = logged(lambda e, c=command: e["event"] == "command" and e["detail"]["command"] == c,
+                                        f"{key}'s command, Develop on", after=t)
         # 3. The launcher.
         t = time.time()
         xdo("key", "ctrl+t")
@@ -21113,7 +21115,7 @@ def scenario_develop_menu():
           seen.get("on shortcuts"))
     for name, key, command in keys:
         got = (seen.get(f"on {name}") or {}).get("detail") or {}
-        check(f"{label}: on, {key} reaches its stub", got.get("command") == command, got)
+        check(f"{label}: on, {key} reaches its command", got.get("command") == command, got)
     lk, le = seen.get("launcher state") or (set(), set())
     inspect = {"show-web-inspector", "show-javascript-console", "show-page-source"}
     check(f"{label}: on the launcher, the inspector items are for no kind (D220: web pages only), the rest apply",
@@ -21128,8 +21130,172 @@ def scenario_develop_menu():
         check(f"{label}: File's {command} runs its stub by a real click", got.get("command") == command, got)
     stubs = [e["detail"]["command"] for e in ev if e["event"] == "stub"]
     check(f"{label}: control: each stub ran once for each time it was asked",
-          sorted(stubs) == sorted(["empty-caches", "show-web-inspector", "show-javascript-console", "show-page-source",
-                                   "open-terminal", "new-document", "open-file"]), stubs)
+          sorted(stubs) == sorted(["empty-caches", "open-terminal", "new-document", "open-file"]), stubs)
+
+
+def scenario_inspector():
+    """The Develop menu's inspector items (D220, D293, D294) on Linux: for
+    web pages only, never the browser's own views.
+
+    Lanes: e2 a web page (/hist?n=src), e4 a terminal, e6 a Markdown page,
+    e8 a CSV in the grid. Show Develop menu starts off.
+    1. Off, on the web page: every view reads developer extras off
+       (devtools-probe), and the page's right-click menu has no Inspect
+       Element.
+    2. Develop turned on (Settings' message): the web page's view is
+       switched on (developer-extras, one view); every other view still
+       reads off; the right-click menu now has Inspect Element.
+    3. Ctrl+Shift+I, a real key: the browser's Show Web Inspector runs once
+       and the inspector opens once (no second open by WebKit's
+       own handling of the key). Show JavaScript Console (the command
+       step) shows it again: brought to the front, not opened again.
+    4. Show Page Source: a new lane, selected, holding the page's source
+       as the server sent it (page-source's text), in the Markdown viewer's
+       view (kind source), titled "Source of hist src", with developer
+       extras off; the inspector items are inert there.
+    5. The launcher, the terminal, the Markdown page and the grid: each
+       inspector command is inert (command-inert), and their views read
+       developer extras off.
+    6. Develop turned off: the web page's view is switched off again.
+
+    Fails on the code before: the inspector items reach a stub and no
+    view is ever switched on."""
+    label = "inspector"
+    reset_server_log()
+    root = markdown_tree("inspector")
+    md_url = "file://" + str(root / "notes" / "a.md")
+    csv = root / "t.csv"
+    csv.write_text("id,name\n1,Ann\n")
+    csv_url = "file://" + str(csv)
+    page = "http://localhost:8080/hist?n=src"
+    data = WORK / f"inspector-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", page, "page"), None), ("e4", ("e3", "", "terminal"), None),
+                      ("e6", ("e5", md_url, "page"), None), ("e8", ("e7", csv_url, "page"), None)])
+    seen = {}
+    inspect = ("show-web-inspector", "show-javascript-console", "show-page-source")
+
+    def probe(st, name):
+        t = st.send("devtools-probe", name)
+        e = logged(lambda e: e["event"] == "devtools-probe" and e["detail"]["label"] == name, f"the probe {name}", after=t)
+        return e and {(v["view"], v["kind"]): v["extras"] for v in e["detail"]["views"]}
+
+    def menu_items(wid, what):
+        t = time.time()
+        xdo("mousemove", "--window", wid, "600", "450", "click", "3")
+        e = logged(lambda e: e["event"] == "context-menu", f"the right-click menu, {what}", after=t)
+        xdo("key", "Escape")
+        return e and [(i["label"] or "").replace("_", "") for i in e["detail"]["items"]]
+
+    def inert(st, command, what):
+        t = st.send("command", command)
+        return logged(lambda e: e["event"] == "command-inert" and e["detail"]["command"] == command, what, after=t)
+
+    def drive(st):
+        wid = window_id()
+        if not (wid and bar_ready() and handled(st, "pane", {"type": "select", "row": "e2"}) and logged(loaded("e1"), "the page")):
+            return
+        t = time.time()
+        xdo("mousemove", "--window", wid, "600", "450", "click", "1")
+        if not logged(is_event("view-clicked", page="e1"), "the click on the page", after=t):
+            return
+        seen["off"] = probe(st, "off")
+        seen["off menu"] = menu_items(wid, "Develop off")
+        t = time.time()
+        if not settings_step(st, {"type": "develop", "on": True}):
+            return
+        seen["switched"] = logged(lambda e: e["event"] == "developer-extras" and e["detail"]["on"] is True, "extras on", after=t)
+        seen["on"] = probe(st, "on")
+        seen["on menu"] = menu_items(wid, "Develop on")
+        xdo("mousemove", "--window", wid, "600", "450", "click", "1")
+        t = time.time()
+        xdo("key", "ctrl+shift+i")
+        seen["key window"] = logged(lambda e: e["event"] == "inspector-opened", "the inspector to open", after=t)
+        watch_on(time.time(), 1.0)  # the subject: no second open
+        seen["key events"] = [e["event"] for e in events(CURRENT["log"]) if e["t"] >= t
+                              and e["event"] in ("inspect", "inspector-opened", "inspector-front", "inspector-shown")]
+        t = time.time()
+        st.send("command", "show-javascript-console")
+        seen["console"] = logged(lambda e: e["event"] == "inspect" and e["detail"]["console"] is True, "Console", after=t)
+        seen["console front"] = logged(lambda e: e["event"] in ("inspector-front", "inspector-opened"), "the inspector again", after=t)
+        t = time.time()
+        st.send("command", "show-page-source")
+        src = logged(lambda e: e["event"] == "page-source", "the page's source read", after=t)
+        seen["source"] = src
+        url = src and src["detail"]["url"]
+        seen["source opened"] = url and logged(lambda e: e["event"] == "entry-opened" and e["detail"]["kind"] == "source"
+                                               and e["detail"]["url"] == url, "the source's lane opened", after=t)
+        seen["source title"] = url and logged(lambda e: e["event"] == "pane" and any(
+            p.get("title") == "Source of hist src" for r in e["detail"].get("rows", []) for p in row_pages(r)),
+            "the source lane titled", after=t)
+        seen["source served"] = logged(lambda e: e["event"] == "markdown-request" and e["detail"]["url"].endswith("/Source.txt")
+                                       and e["detail"]["status"] == 200, "the source page served", after=t)
+        seen["source inert"] = [bool(inert(st, c, f"{c} on the source")) for c in inspect]
+        seen["source probe"] = probe(st, "source")
+        for row, entry, kind in (("e4", "e3", "terminal"), ("e6", "e5", "markdown"), ("e8", "e7", "table")):
+            t = time.time()
+            if not (handled(st, "pane", {"type": "select", "row": row})
+                    and logged(lambda e, en=entry, k=kind: e["event"] == "entry-opened" and e["detail"]["entry"] == en
+                               and e["detail"]["kind"] == k, f"{kind} opened", after=t)):
+                return
+            logged(lambda e: e["event"] == "menus", f"the menus on the {kind}", after=t)
+            seen[f"{kind} inert"] = [bool(inert(st, c, f"{c} on the {kind}")) for c in inspect]
+        t = time.time()
+        xdo("key", "ctrl+t")
+        if not logged(lambda e: e["event"] == "launcher-ready", "the launcher", after=t):
+            return
+        seen["launcher inert"] = [bool(inert(st, c, f"{c} on the launcher")) for c in inspect]
+        seen["all"] = probe(st, "all")
+        t = time.time()
+        if not settings_step(st, {"type": "develop", "on": False}):
+            return
+        seen["switched off"] = logged(lambda e: e["event"] == "developer-extras" and e["detail"]["on"] is False, "extras off", after=t)
+        seen["off again"] = probe(st, "off again")
+        seen["end"] = True
+
+    steps_run(None, drive, data_dir=data)
+    check(f"{label}: control: every step was reached", seen.get("end") is True, sorted(seen))
+    off = seen.get("off") or {}
+    check(f"{label}: off: every view reads developer extras off, the web page's included",
+          bool(off) and ("e1", "page") in off and not any(off.values()), off)
+    check(f"{label}: ... and the page's right-click menu has no Inspect Element",
+          bool(seen.get("off menu")) and "Inspect Element" not in seen["off menu"], seen.get("off menu"))
+    on = seen.get("on") or {}
+    check(f"{label}: on: the web page's view is switched on, one view",
+          bool(seen.get("switched")) and seen["switched"]["detail"]["views"] == 1 and on.get(("e1", "page")) is True,
+          (seen.get("switched"), on.get(("e1", "page"))))
+    check(f"{label}: ... every other view reads off (the bar, the pane, the popup, the Settings page and the rest)",
+          len(on) > 6 and not any(v for k, v in on.items() if k != ("e1", "page")), on)
+    check(f"{label}: ... and the page's right-click menu has Inspect Element",
+          "Inspect Element" in (seen.get("on menu") or []), seen.get("on menu"))
+    got = seen.get("key events") or []
+    check(f"{label}: Ctrl+Shift+I runs Show Web Inspector once and opens the inspector once",
+          bool(seen.get("key window")) and got.count("inspect") == 1 and got.count("inspector-opened") == 1
+          and "inspector-front" not in got, got)
+    check(f"{label}: Show JavaScript Console shows the inspector again, at the front, not opened a second time",
+          bool(seen.get("console")) and bool(seen.get("console front"))
+          and seen["console front"]["event"] == "inspector-front", seen.get("console front"))
+    src = (seen.get("source") or {}).get("detail") or {}
+    want = "<!doctype html><title>hist src</title>hist"
+    check(f"{label}: Show Page Source reads the page's source as the server sent it",
+          src.get("entry") == "e1" and src.get("head") == want and src.get("bytes") == len(want), src)
+    check(f"{label}: ... and opens it in a new lane, titled, in the Markdown viewer's view, served",
+          bool(seen.get("source opened")) and bool(seen.get("source title")) and bool(seen.get("source served")),
+          (seen.get("source opened"), seen.get("source title"), seen.get("source served")))
+    sp = seen.get("source probe") or {}
+    check(f"{label}: ... where developer extras are off, and the inspector items do nothing",
+          any(k[1] == "source" and v is False for k, v in sp.items()) and seen.get("source inert") == [True] * 3,
+          (sp, seen.get("source inert")))
+    for kind in ("terminal", "markdown", "table", "launcher"):
+        check(f"{label}: on the {kind}, each inspector item does nothing", seen.get(f"{kind} inert") == [True] * 3,
+              seen.get(f"{kind} inert"))
+    al = seen.get("all") or {}
+    kinds = {k[1] for k in al}
+    check(f"{label}: ... and every view but the web page's reads off, the terminal, Markdown, grid and launcher among them",
+          {"terminal", "markdown", "table", "launcher", "source"} <= kinds
+          and not any(v for k, v in al.items() if k != ("e1", "page")) and al.get(("e1", "page")) is True, al)
+    oa = seen.get("off again") or {}
+    check(f"{label}: Develop off: the web page's view is switched off again",
+          bool(seen.get("switched off")) and oa.get(("e1", "page")) is False and not any(oa.values()), oa)
 
 
 def scenario_menu_markdown():
@@ -47418,6 +47584,7 @@ SCENARIOS = {
     "bar-order": scenario_bar_order,
     "menu": scenario_menu,
     "develop-menu": scenario_develop_menu,
+    "inspector": scenario_inspector,
     "menu-markdown": scenario_menu_markdown,
     "menu-full-screen": scenario_menu_full_screen,
     "clear-browsing-data": scenario_clear_browsing_data,

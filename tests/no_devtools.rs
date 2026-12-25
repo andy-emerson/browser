@@ -19,9 +19,19 @@
 //! of the files can't pass by finding none. It fails if a view's builder
 //! leaves wry's default.
 //!
-//! Not covered: what the engine does with the setting. That is checked by
-//! hand (B52): the manual check's step 48 right-clicks pages, links,
-//! images and the browser's own views, and finds no "Inspect Element".
+//! The Develop menu (D289, D293, D294) turns the engine's developer extras
+//! on later, after a content view is built and only while Show Develop
+//! menu is on (`set_developer_extras`); every builder still begins with
+//! them off, so no view of ours ever has them, and a web page has them only
+//! while Develop is on. `tests/devtools_pages_only.rs` holds that call, and
+//! the inspector's, to the content views' code; the `inspector` scenario
+//! reads the setting back from every view.
+//!
+//! Not covered here: what the engine does with the setting. The
+//! `inspector` scenario checks it on Linux; on macOS it is checked by hand
+//! (B52): the manual check's step 48 right-clicks pages, links, images and
+//! the browser's own views, and finds no "Inspect Element" while Develop is
+//! off.
 
 use std::path::Path;
 

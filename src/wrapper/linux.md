@@ -496,8 +496,9 @@ The view is built, its navigations judged (`judge_navigations`, under
 its site data, the saved store's, which are followed once, as the store is made, under
 "The saved store"), given the failure
 hook, its drops watched (`watch_drops`, under "Watching drops on a
-page"), its dialogs (`watch_dialogs`, under "Dialogs") and its link menu
-(`watch_link_menu`), before it loads anything,
+page"), its dialogs (`watch_dialogs`, under "Dialogs"), its link menu
+(`watch_link_menu`) and its inspector (`watch_inspector`, under "The
+Develop menu's tools"), before it loads anything,
 since `main.rs` navigates it only later.
 
 A new page's view is built on its opener's (WebKitGTK's related view,
@@ -609,6 +610,7 @@ pub fn build_content(
         })
     });
     watch_link_menu(&view, judge, as_table);
+    watch_inspector(&view);
     Ok(view)
 }
 ```
@@ -3213,6 +3215,103 @@ calls it.
 ```rust
 pub fn respond_from_thread(responder: wry::RequestAsyncResponder, response: wry::http::Response<std::borrow::Cow<'static, [u8]>>) {
     responder.respond(response);
+}
+```
+
+## The Develop menu's tools
+
+The Develop menu's inspector items act on web pages only, never on one
+of the browser's own views (D220, D293, D294). WebKitGTK's inspector is
+part of a view only while its settings' `enable-developer-extras` is on:
+then `webkit_web_inspector_show` opens it, and WebKit's right-click menu
+gains Inspect Element. wry turns the setting on only with its developer
+tools, which every view of ours is built without (`with_devtools(false)`,
+`tests/no_devtools.rs`), so every view starts with it off.
+`set_developer_extras` switches it on a content view, the only kind main
+calls it for (`main.md`, "The Develop menu"; `tests/devtools_pages_only.rs`
+holds the call to the content views' code): on every content view as
+Show Develop menu turns on, and off again as it turns off, and on each
+content view made while it is on, a new page's too, whose settings are
+its own (above, "Building a content view"). Inspect Element is then in a
+web page's right-click menu while Develop is on, and in no other view's.
+
+`show_inspector` opens the view's inspector, where WebKit opens it: the
+first time attached to the view, inside it (`attach`; seen in the
+`inspector` scenario), or in a window of its own once the user has
+detached it (`open-window`). WebKitGTK can't open the inspector
+at a chosen tab (D294), so Show JavaScript Console opens it as it is, as
+Show Web Inspector does (`console` is unused here). It is logged as
+`inspector-shown`, with whether the inspector then has a view of its own
+(`web_view`, the inspector's page, which WebKit makes as it opens).
+
+`watch_inspector` logs the inspector opening, attached or in its window
+(`attach`, `open-window`: `inspector-opened`, with which), and being
+brought to the front (`bring-to-front`, `inspector-front`), whoever
+asked: so a test can count the opens that a key makes. Each handler
+answers `false`, leaving WebKit to do as it does. Ctrl+Shift+I is Show
+Web Inspector's key (`ui.md`), which the browser reads after the page
+(`keys_after_page`); with developer extras on, it opened the inspector
+once, by the browser's command, and WebKit did nothing more with it
+(the `inspector` scenario), so the key acts once.
+
+```rust
+pub fn set_developer_extras(view: &WebView, on: bool) {
+    use webkit2gtk::SettingsExt;
+    if let Some(settings) = WebViewExt::settings(&view.webview()) {
+        settings.set_enable_developer_extras(on);
+    }
+}
+
+pub fn show_inspector(view: &WebView, _console: bool) {
+    use webkit2gtk::WebInspectorExt;
+    let Some(inspector) = view.webview().inspector() else { return };
+    inspector.show();
+    crate::testlog::event!("inspector-shown", { "view": inspector.web_view().is_some(), "attached": inspector.is_attached() });
+}
+
+fn watch_inspector(view: &WebView) {
+    use webkit2gtk::WebInspectorExt;
+    let Some(inspector) = view.webview().inspector() else { return };
+    inspector.connect_attach(|_| {
+        crate::testlog::event!("inspector-opened", { "how": "attached" });
+        false
+    });
+    inspector.connect_open_window(|_| {
+        crate::testlog::event!("inspector-opened", { "how": "window" });
+        false
+    });
+    inspector.connect_bring_to_front(|_| {
+        crate::testlog::event!("inspector-front", {});
+        false
+    });
+}
+```
+
+In a test-hooks build, `developer_extras` reads the setting back, for
+any view, so a test can see that none of the browser's own views has it.
+
+```rust
+#[cfg(feature = "test-hooks")]
+pub fn developer_extras(view: &WebView) -> bool {
+    use webkit2gtk::SettingsExt;
+    WebViewExt::settings(&view.webview()).is_some_and(|s| s.enables_developer_extras())
+}
+```
+
+`page_source` hands `done` the bytes of the page's main resource as
+WebKit received them (`webkit_web_view_get_main_resource`, then
+`webkit_web_resource_get_data`, which answers on the main thread once
+the data is had), for Show Page Source (D294): the document as the
+server sent it, not the page as its scripts have changed it. A view with
+no main resource, or whose data can't be had, gives `None`.
+
+```rust
+pub fn page_source(view: &WebView, done: impl FnOnce(Option<Vec<u8>>) + 'static) {
+    use webkit2gtk::WebResourceExt;
+    match view.webview().main_resource() {
+        Some(resource) => WebResourceExt::data(&resource, None::<&gio::Cancellable>, move |data| done(data.ok())),
+        None => done(None),
+    }
 }
 ```
 

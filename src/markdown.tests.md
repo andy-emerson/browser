@@ -1251,6 +1251,48 @@ fn a_new_document_has_no_file_and_reaches_no_folder() {
 }
 ```
 
+A page's source (D294) has an address of the run's own (`mako-source`),
+which is no new document's and no Markdown file's; both are made this
+run. Its reach is named `/Source.txt`, titled as given, reads its text,
+and reaches nothing of the disk, as a new document's. Its page is the
+text escaped whole into one `pre`, never Markdown or HTML: a script, a
+tag, an image and a character reference show as written, and the page
+keeps the viewer's policy. A text over `MAX_BYTES` isn't shown. This
+fails if the source is parsed, can run or load anything, or reads a file.
+
+```rust
+#[test]
+fn a_page_source_is_shown_as_text_and_reaches_nothing() {
+    assert_eq!(source_page(1), "mako-source:1");
+    assert!(is_source(&source_page(3)) && !is_new_document(&source_page(3)) && !is_markdown(&source_page(3)));
+    assert!(made_this_run(&source_page(1)) && made_this_run(&new_document(1)));
+    for other in ["https://x.test/", "file:///s.txt", "mako-md://local/Source.txt", ""] {
+        assert!(!made_this_run(other), "{other}");
+    }
+    let text = "<script>alert(1)</script>\n<img src=x onerror=y> &amp; # Not a heading\n";
+    let reach = Reach::source("Source of x", text.into());
+    assert_eq!((reach.page(), reach.title().as_str()), ("mako-md://local/Source.txt", "Source of x"));
+    assert_eq!(reach.read(), Read::Bytes(text.as_bytes().to_vec()));
+    let tree = Tree::new("page-source", false);
+    let real = |rest: &str| format!("mako-md://local{}", Url::from_file_path(tree.0.join(rest)).unwrap().path());
+    assert_eq!(reach.image(&real("notes/pic.png")).map(|(_, _, k)| k), Err(Refusal::NotFound));
+    assert_eq!(reach.link(&real("notes/b.md")), Link::Refused(Refusal::NotFound));
+    let serving = Serving::new(reach);
+    let page = serving.reach().page().to_string();
+    assert_eq!(serving.link(&page), Link::Here);
+    let Answer::Page(html) = serving.answer(&page) else { panic!("the page") };
+    let body = html.split("<main>").nth(1).unwrap_or_default();
+    assert_eq!(
+        body,
+        "\n<pre class=\"source\">&lt;script&gt;alert(1)&lt;/script&gt;\n&lt;img src=x onerror=y&gt; &amp;amp; # Not a heading\n</pre>\n</main></body></html>\n"
+    );
+    assert!(html.contains("<title>Source of x</title>") && html.contains(CSP) && html.contains("<body class=\"source\">"), "{html}");
+    let large = "x".repeat(MAX_BYTES as usize + 1);
+    let (html, links) = Reach::source("big", large.into()).render_and_links();
+    assert!(html.contains("too large to show") && !html.contains("xxxx") && links.is_empty(), "{}", &html[..200]);
+}
+```
+
 ### A folder to reach into
 
 `Tree` is a folder made for one test, removed when it ends:

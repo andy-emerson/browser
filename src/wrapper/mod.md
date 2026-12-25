@@ -38,6 +38,11 @@ platform (D49). Each platform's document takes these in this order:
   the browser is untrusted, and swapping a newer set into a living view
   (D154);
 - **engine settings** wry doesn't expose, which harden a content view;
+- the **Develop menu's tools** (D289), on content views only: the
+  engine's developer extras switched on and off (`set_developer_extras`;
+  in a test-hooks build read back, `developer_extras`), its inspector
+  shown (`show_inspector`, D293, D294), and the main resource's bytes
+  read for Show Page Source (`page_source`);
 - a page **closing its window** (`window.close()`), reported so that the
   page goes with it (D113);
 - a page going **full screen** (only the shown, focused page, D20) and
@@ -113,6 +118,8 @@ its `build`, `outline`, `arranging`, `add_divider`, `set_focusable`, `on_command
 `load_content_rules`, `load_content_rules_later`, `forget_content_rules`,
 `content_rule_identifiers`,
 `harden_content_view`, `no_scripts`, `respond_from_thread`,
+`set_developer_extras`, `show_inspector`, `page_source`, only when the
+`test-hooks` feature is on `developer_extras`,
 `forget_sign_ins`, `DOWNLOAD_HOOKS_ON_CONTEXT`,
 `on_close` and `CloseWatch`, `on_process_ended`,
 `FullScreenWatch`, `FULL_SCREEN_OWN_WINDOW`,
@@ -578,6 +585,9 @@ What a page's view or shell reports:
 - `FileChecked`: that check's answer for the page's file (`url`): `None`
   if its name still leads to itself, or the refusal (main's
   `open_page`).
+- `Source`: the bytes of the page's main resource, as the engine read
+  them for Show Page Source (`page_source`, D294), or `None` if it had
+  none.
 - `SignInSent`: a name and password typed in an address were just sent,
   answering the page's request for a sign-in (`ui::ViewNavigator`'s
   `typed_sign_in`): the site as the address names it and the user name as
@@ -631,6 +641,7 @@ pub enum ViewEvent {
     FileBehind { link: String, file: String },
     FileChecked { url: String, refused: Option<ui::Refused> },
     SignInSent { site: String, name: String },
+    Source(Option<Vec<u8>>),
 }
 ```
 
@@ -1477,7 +1488,10 @@ trusted view's are: wry turns them on in every debug build (wry 0.57.1's
 default under `debug_assertions`), which `cargo build` is, and the page's
 right-click menu then showed WebKit's Inspect Element (B52, on a Mac;
 WebKitGTK's the same). `tests/no_devtools.rs` holds every view's builder
-to it. It is built with no URL: nothing loads
+to it. The engine's inspector reaches a content view only through the
+Develop menu: main switches the view's developer extras on after it is
+built, while Show Develop menu is on (`set_developer_extras`, by
+platform; `main.md`, "The Develop menu"), and never on any other view. It is built with no URL: nothing loads
 until `main.rs` navigates it, after it has hardened the view and attached
 the content rules, and after the hooks below are in place. A view built on
 its opener is the exception: the engine loads the new page in it once the
@@ -2631,8 +2645,10 @@ refused link of the page.
 
 So is a new page for a new document's address (`mako-new:`, W5), which
 only the browser's New Markdown makes: a row holding it would open the
-user's document there. It is logged as a refused navigation
-(`Refuse(NewDocument)`), and the bar says why.
+user's document there; and one for a page's source's (`mako-source:`),
+which only Show Page Source makes, for the same reason. Each is logged
+as a refused navigation (`Refuse(NewDocument)`, `Refuse(PageSource)`),
+and the bar says why.
 
 ```rust
 pub type NewWindow = Rc<dyn Fn(String, &NewWindowFeatures) -> NewWindowResponse>;
@@ -2648,9 +2664,10 @@ fn open_new_window(to: &ViewSender, open: NewWindow) -> impl Fn(String, NewWindo
             to.send(ViewEvent::Refused(file.refused(ui::LinkWhy::NewWindow)));
             return NewWindowResponse::Deny;
         }
-        if viewer::markdown::is_new_document(&url) {
-            testlog::event!("navigation", { "entry": to.key.page, "url": url, "decision": "Refuse(NewDocument)" });
-            to.send(ViewEvent::Refused(ui::Refused::Policy(viewer::Reason::NewDocument)));
+        if viewer::markdown::made_this_run(&url) {
+            let why = if viewer::markdown::is_source(&url) { viewer::Reason::PageSource } else { viewer::Reason::NewDocument };
+            testlog::event!("navigation", { "entry": to.key.page, "url": url, "decision": format!("Refuse({why:?})") });
+            to.send(ViewEvent::Refused(ui::Refused::Policy(why)));
             return NewWindowResponse::Deny;
         }
         open(url, &features)

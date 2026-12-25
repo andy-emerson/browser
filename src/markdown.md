@@ -1246,6 +1246,37 @@ pub fn is_new_document(url: &str) -> bool {
 }
 ```
 
+### A page's source
+
+Show Page Source (D294) opens a web page's source in a new lane: a page
+of the browser's own holding the main resource's bytes as the engine
+received them, shown as text. It is a web page in the navigator as a new
+document is, and its address is its identity for the run, on a scheme of
+our own, `mako-source` (`source_page`, `is_source`), which only main
+makes, from the source it was handed: the request policy refuses
+`mako-source:` to every navigation as it refuses `mako-new:`
+(`viewer::check`, `Reason::PageSource`), and a page may not hand one to
+the launcher or the bar (`ui::page_may_hand`). Like a new document's,
+the address lives only in memory (`made_this_run`, which the navigator's
+file, the history, the favorites, Reopen and the bar ask): the source is
+the run's, and a relaunch doesn't bring the lane back.
+
+```rust
+pub const SOURCE: &str = "mako-source";
+
+pub fn source_page(n: u64) -> String {
+    format!("{SOURCE}:{n}")
+}
+
+pub fn is_source(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|u| u.scheme() == SOURCE)
+}
+
+pub fn made_this_run(url: &str) -> bool {
+    is_new_document(url) || is_source(url)
+}
+```
+
 ### Addresses in the view
 
 The view never loads a `file:` address. Its page and everything the page
@@ -1295,6 +1326,20 @@ refused (`moved`) and nothing of the file it leads to is read. A page the
 user named (typed, dropped, picked) is not `judged`: its name may lead
 elsewhere, as a dotfiles manager's links do (`render`).
 
+A page's source is shown in the Markdown viewer's view (`Reach::source`),
+the safest view the browser has for text it didn't write: it runs no
+script (JavaScript off and a policy naming no script source), has no
+message bridge, keeps no data, and loads only what its reach allows
+(`wrapper/mod.md`, "The Markdown viewer"). The source is never parsed as
+Markdown or HTML: it is escaped whole into one `pre` (`source_html`), so
+the page's markup is shown, never run or drawn, and it names nothing for
+the view to load. Its reach is a new document's (no file, no folder:
+nothing of the disk is ever read), named `/Source.txt`, with its title
+and its text; its read is that text, and a text over `MAX_BYTES` (4
+MiB, the viewer's own limit) is shown as too large, as a file is. A
+source that isn't UTF-8 is shown with each bad byte as U+FFFD, as a
+Markdown file is: the page's own character set isn't read.
+
 A new document's reach (`Reach::new_document`) has no file and no
 folder (`new`): it is named `/Untitled.md`, which gives the page its
 address in the view (`mako-md://local/Untitled.md`) and Save As… its
@@ -1315,6 +1360,7 @@ pub struct Reach {
     page: String,
     judged: bool,
     new: bool,
+    source: Option<(String, std::sync::Arc<str>)>,
 }
 
 impl Reach {
@@ -1322,13 +1368,20 @@ impl Reach {
         let file = Url::parse(url).ok().filter(|u| u.scheme() == "file")?.to_file_path().ok()?;
         let parent = file.parent()?.to_path_buf();
         let page = format!("{ORIGIN}{}", Url::from_file_path(&file).ok()?.path());
-        Some(Reach { file, parent, real: OnceLock::new(), folder: OnceLock::new(), page, judged: false, new: false })
+        Some(Reach { file, parent, real: OnceLock::new(), folder: OnceLock::new(), page, judged: false, new: false, source: None })
     }
 
     pub fn new_document() -> Reach {
         let (file, parent) = (PathBuf::from("/Untitled.md"), PathBuf::from("/"));
         let page = format!("{ORIGIN}/Untitled.md");
-        Reach { file, parent, real: OnceLock::new(), folder: OnceLock::new(), page, judged: false, new: true }
+        Reach { file, parent, real: OnceLock::new(), folder: OnceLock::new(), page, judged: false, new: true, source: None }
+    }
+
+    pub fn source(title: &str, text: std::sync::Arc<str>) -> Reach {
+        let (file, parent) = (PathBuf::from("/Source.txt"), PathBuf::from("/"));
+        let page = format!("{ORIGIN}/Source.txt");
+        let source = Some((title.to_string(), text));
+        Reach { file, parent, real: OnceLock::new(), folder: OnceLock::new(), page, judged: false, new: true, source }
     }
 
     pub fn judged(self) -> Reach {
@@ -1933,6 +1986,9 @@ pub const MAX_BYTES: u64 = 4 << 20;
 
 impl Reach {
     pub fn title(&self) -> String {
+        if let Some((title, _)) = &self.source {
+            return title.clone();
+        }
         if self.new {
             return "Untitled".to_string();
         }
@@ -1944,6 +2000,9 @@ impl Reach {
     }
 
     pub fn render_and_links(&self) -> (String, Vec<(String, String)>) {
+        if let Some((title, text)) = &self.source {
+            return (source_html(title, text), Vec::new());
+        }
         let (body, links) = match self.read() {
             Read::Bytes(bytes) => to_html_and_links(&String::from_utf8_lossy(&bytes)),
             Read::TooLarge => ("<p>This file is too large to show: it is over 4 MB.</p>\n".to_string(), Vec::new()),
@@ -1953,6 +2012,9 @@ impl Reach {
     }
 
     pub fn read(&self) -> Read {
+        if let Some((_, text)) = &self.source {
+            return Read::Bytes(text.as_bytes().to_vec());
+        }
         if self.new {
             return Read::Bytes(Vec::new());
         }
@@ -2124,9 +2186,16 @@ math[display="block"] { display: block math; overflow-x: auto; overflow-y: hidde
 .footnotes p { margin: 0 0 0.4em; }
 .footnote-ref a, .footnote-backref { padding: 0 0.15em; text-decoration: none; }
 .footnote-ref a:hover, .footnote-backref:hover { text-decoration: underline; }
+body.source main { max-width: none; padding: 16px 24px 48px; }
+pre.source { margin: 0; padding: 0; border: 0; border-radius: 0; background: none; white-space: pre-wrap;
+  overflow-wrap: anywhere; }
 "#;
 
 fn page_html(title: &str, body: &str) -> String {
+    page_html_as(title, "", body)
+}
+
+fn page_html_as(title: &str, class: &str, body: &str) -> String {
     let mut title_text = String::new();
     for c in title.chars() {
         match c {
@@ -2142,8 +2211,34 @@ fn page_html(title: &str, body: &str) -> String {
          <meta http-equiv=\"Content-Security-Policy\" content=\"{CSP}\">\
          <meta name=\"referrer\" content=\"no-referrer\">\
          <meta name=\"color-scheme\" content=\"light dark\">\
-         <title>{title_text}</title><style>{STYLE}</style></head>\n<body><main>\n{body}</main></body></html>\n"
+         <title>{title_text}</title><style>{STYLE}</style></head>\n<body{class}><main>\n{body}</main></body></html>\n"
     )
+}
+```
+
+`source_html` is a page's source as the page shows it: the same head
+(the policy, no referrer, light and dark), the text escaped whole into
+one `pre` across the page's width, lines wrapped, so `<`, `>` and `&`
+show as written. A text over `MAX_BYTES` is not shown, as a file that
+large isn't.
+
+```rust
+fn source_html(title: &str, text: &str) -> String {
+    if text.len() as u64 > MAX_BYTES {
+        return page_html(title, "<p>This source is too large to show: it is over 4 MB.</p>\n");
+    }
+    let mut body = String::with_capacity(text.len() + 64);
+    body.push_str("<pre class=\"source\">");
+    for c in text.chars() {
+        match c {
+            '&' => body.push_str("&amp;"),
+            '<' => body.push_str("&lt;"),
+            '>' => body.push_str("&gt;"),
+            c => body.push(c),
+        }
+    }
+    body.push_str("</pre>\n");
+    page_html_as(title, " class=\"source\"", &body)
 }
 ```
 

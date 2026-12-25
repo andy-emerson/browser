@@ -748,6 +748,7 @@ fn a_page_may_not_hand_the_launcher_a_file_or_data_address() {
         assert!(page_may_hand(&url), "{input}");
     }
     assert!(!page_may_hand("mako-new:1"), "a new document's address, as the engine gives a link's");
+    assert!(!page_may_hand("mako-source:1"), "a page's source's address");
 }
 ```
 
@@ -5630,7 +5631,7 @@ fn a_refusal_has_its_heading_address_and_reason() {
         address: "file:///etc/passwd".into(),
         reason: "Refused: a page's link can't open a file, data or blob address here".into(),
     });
-    for reason in [Reason::Unparseable, Reason::Credentials, Reason::Script, Reason::PlainHttp, Reason::NewDocument] {
+    for reason in [Reason::Unparseable, Reason::Credentials, Reason::Script, Reason::PlainHttp, Reason::NewDocument, Reason::PageSource] {
         assert_eq!(Refused::Policy(reason).reason(), reason.notice());
     }
 }
@@ -16537,11 +16538,12 @@ fn new_documents_are_left_out_of_the_file() {
     let n = Navigator::from_items(vec![
         loose(row_with("e10", vec![md("e1", a), md("e2", "mako-new:1")])),
         loose(row_with("e11", vec![md("e3", "mako-new:2"), md("e4", "mako-new:2")])),
+        loose(row_with("e14", vec![md("e15", "mako-source:1")])),
         section("e12", "Notes", vec![row_with("e13", vec![md("e5", "mako-new:3")])]),
     ]);
     let set = modes(&[("e2", "mako-new:1", Mode::Edit), ("e3", "mako-new:2", Mode::SplitEdit), ("e4", "mako-new:2", Mode::SplitPreview)]);
     let text = n.to_toml_saved(&Marks::new(), &set);
-    assert!(!text.contains("mako-new") && !text.contains("mode = "), "{text}");
+    assert!(!text.contains("mako-new") && !text.contains("mako-source") && !text.contains("mode = "), "{text}");
     let (again, _, read) = Navigator::read_toml_saved(&text).unwrap_or_else(|d| panic!("{d:?}\n{text}"));
     assert!(read.is_empty());
     let rows: Vec<(String, Vec<String>)> =

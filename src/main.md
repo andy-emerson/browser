@@ -350,7 +350,9 @@ once the loop has ended, when there is no one left to tell.
   up and the saves being written, and what follows each ("Save As",
   "Closing with unsaved edits"), and `new_documents`, the addresses of the new documents New
   Markdown has made this run, the only ones that open as a document ("A
-  new document"); and `typed_sign_in`, the name and password split from an
+  new document"); `sources`, each page's source Show Page Source has
+  opened this run, by its address (`markdown::source_page`, "The Develop
+  menu"), the only addresses that open as one; and `typed_sign_in`, the name and password split from an
   address just typed, with the page it goes to, while `navigate_user`
   hands it to that page's load (`load_user`); `link_asked`, the
   question each terminal's notice, or a notice for a web page, asks
@@ -439,6 +441,7 @@ struct Browser {
     docs: HashMap<DocKey, Doc>,
     closing: Closing,
     new_documents: std::collections::HashSet<String>,
+    sources: HashMap<String, PageSource>,
     full_screen: Option<String>,
     may_full_screen: Rc<RefCell<Option<String>>>,
     full_screen_asked: HashMap<String, KeyboardWas>,
@@ -502,7 +505,11 @@ can't be reached. So what building a content view takes is kept apart, in
 - `stores`, every rule store that governs a living web view (`Store`,
   under "Block lists"), held weakly, for the swap of a newer set, and
   `governing`, the store that governs each page's view, by page id, held
-  weakly, so a page opened from another finds its opener's.
+  weakly, so a page opened from another finds its opener's;
+- `develop`, whether Show Develop menu is on (D289), kept the same as the
+  settings' by `change_settings`, so every content view, a new page's
+  too, is made with the engine's developer extras as it says ("The
+  Develop menu").
 
 A copy shares all of these.
 
@@ -522,6 +529,7 @@ struct Maker {
     lists: Rc<RefCell<Option<Rc<RuleSet>>>>,
     stores: Rc<RefCell<Vec<std::rc::Weak<Store>>>>,
     governing: Rc<RefCell<HashMap<String, std::rc::Weak<Store>>>>,
+    develop: Rc<std::cell::Cell<bool>>,
 }
 ```
 
@@ -545,13 +553,14 @@ struct Born {
 ### Running views
 
 A page's running view is a web page's, a Markdown page's (W4; boxed,
-since it holds up to two views), a table's (W6), a launcher's or a
-terminal's.
+since it holds up to two views), a page's source's (D294, "The Develop
+menu"), a table's (W6), a launcher's or a terminal's.
 
 ```rust
 enum Running {
     Page(PageView),
     Markdown(Box<MarkdownView>),
+    Source(SourceView),
     Table(TableView),
     Launcher(LauncherView),
     Terminal(TerminalView),
@@ -574,6 +583,7 @@ impl Running {
         match self {
             Running::Page(p) => p.gen,
             Running::Markdown(m) => m.gen,
+            Running::Source(s) => s.gen,
             Running::Table(t) => t.gen,
             Running::Launcher(l) => l.gen,
             Running::Terminal(t) => t.gen,
@@ -584,6 +594,7 @@ impl Running {
         match self {
             Running::Page(p) => &p.view,
             Running::Markdown(m) => m.main(),
+            Running::Source(s) => &s.view,
             Running::Table(t) => &t.view,
             Running::Launcher(l) => &l.view,
             Running::Terminal(t) => &t.view,
@@ -597,6 +608,7 @@ impl Running {
             }
             Running::Page(p) => wrapper::focus(&p.view),
             Running::Markdown(m) => m.focus(),
+            Running::Source(s) => wrapper::focus(&s.view),
             Running::Table(t) => wrapper::focus(&t.view),
             Running::Terminal(t) => {
                 wrapper::focus(&t.view);
@@ -716,6 +728,20 @@ impl MarkdownView {
             let _ = e.view.evaluate_script("window.makoEditor && window.makoEditor.focus();");
         }
     }
+}
+```
+
+A page's source's running view (D294, "The Develop menu") holds its
+generation, the Markdown viewer's view that shows the source, the rule
+store that governs it, and the view's reader, which dropping the view
+closes, as a Markdown page's does.
+
+```rust
+struct SourceView {
+    gen: u64,
+    view: WebView,
+    _store: Rc<Store>,
+    _reader: wrapper::MarkdownReader,
 }
 ```
 
@@ -995,6 +1021,7 @@ impl Browser {
             lists: lists.installed.clone(),
             stores: Rc::default(),
             governing: Rc::default(),
+            develop: Rc::new(std::cell::Cell::new(ui.settings.develop)),
         };
         if let Err(e) = maker.saved.forget_old_icons() {
             eprintln!("the old saved icons couldn't be deleted: {e}");
@@ -1041,6 +1068,7 @@ impl Browser {
             docs: HashMap::new(),
             closing: Closing::default(),
             new_documents: std::collections::HashSet::new(),
+            sources: HashMap::new(),
             full_screen: None,
             may_full_screen: Rc::default(),
             full_screen_asked: HashMap::new(),
@@ -3219,6 +3247,7 @@ impl Browser {
             ViewEvent::FileChecked { url, refused } => self.file_checked(id, &url, refused),
             ViewEvent::Found(found) => self.found(id, found),
             ViewEvent::Selection(text) => self.use_selection(id, &text),
+            ViewEvent::Source(bytes) => self.source_read(id, bytes),
         }
     }
 }
@@ -3686,15 +3715,16 @@ impl Browser {
 
 `refused_from_page` is D147's check, for a drop on the launcher or the
 bar: an item dragged from one of our web pages (`from_view`) that is a
-`file:`, `data:` or `blob:` address, or a new document's as the page
-gave it (`mako-new:1`, which would otherwise become `http://mako-new:1/`),
+`file:`, `data:` or `blob:` address, or a new document's or a page's
+source's as the page gave it (`mako-new:1`, which would otherwise become
+`http://mako-new:1/`; `markdown::made_this_run`),
 is refused, logged as the policy's
 refusals are, and why it was refused returned (`ui::Refused::FromPage`).
 
 ```rust
 impl Browser {
     fn refused_from_page(&self, item: &str, from_view: bool) -> Option<ui::Refused> {
-        let ours = viewer::markdown::is_new_document(item.trim()).then(|| item.trim().to_string());
+        let ours = viewer::markdown::made_this_run(item.trim()).then(|| item.trim().to_string());
         let url = ours.or_else(|| ui::normalize_input(item).filter(|u| !ui::page_may_hand(u))).filter(|_| from_view)?;
         testlog::event!("navigation", { "url": url, "user": true, "decision": "Refuse(FromPage)" });
         Some(ui::Refused::FromPage)
@@ -4472,14 +4502,15 @@ Close row never comes from Settings, so it still closes a lane.
 - **Clear Browsing Data…** and **Keyboard Shortcuts**, menu items with
   no key (D180), open their panels over the page (`open_popup`, under
   "The popup").
+- The Develop menu's (D289) **Show Web Inspector**, **Show JavaScript
+  Console** and **Show Page Source** act on the active web page (`inspect`
+  and `ask_source`, under "The Develop menu").
 - **New Document** and **Open File…** (D290), and the Develop menu's
-  (D289): **Show Web Inspector**, **Show JavaScript Console**, **Show
-  Page Source**, **Empty Caches**, **Disable Caches**, the **User
-  Agent**'s seven and **Open Terminal**, aren't built yet: each reaches
-  a stub that logs a `stub` event naming the command and does nothing
-  (`open_terminal_stub`; `inspector_stub`, the three inspector items;
-  `caches_stub`, Empty and Disable Caches; `user_agent_stub`;
-  `new_document_stub` and `open_file_stub`). A Develop
+  **Empty Caches**, **Disable Caches**, the **User Agent**'s seven and
+  **Open Terminal**, aren't built yet: each reaches a stub that logs a
+  `stub` event naming the command and does nothing
+  (`open_terminal_stub`; `caches_stub`, Empty and Disable Caches;
+  `user_agent_stub`; `new_document_stub` and `open_file_stub`). A Develop
   command acts only while its item is in the menus and applies
   (`ui::Ui::menu_applies`): never while Show Develop menu is off, and the
   inspector items only on a web page, so their keys do nothing
@@ -4590,7 +4621,8 @@ impl Browser {
                 self.close_window();
             }
             C::OpenTerminal => self.open_terminal_stub(),
-            C::ShowWebInspector | C::ShowJavaScriptConsole | C::ShowPageSource => self.inspector_stub(command),
+            C::ShowWebInspector | C::ShowJavaScriptConsole => self.inspect(command == C::ShowJavaScriptConsole),
+            C::ShowPageSource => self.ask_source(),
             C::EmptyCaches | C::DisableCaches => self.caches_stub(command),
             C::UserAgent(agent) => self.user_agent_stub(agent),
             C::NewDocument => self.new_document_stub(),
@@ -4601,10 +4633,6 @@ impl Browser {
     // The commands not yet built: each logs and does nothing.
     fn open_terminal_stub(&self) {
         testlog::event!("stub", { "command": ui::Command::OpenTerminal.name() });
-    }
-
-    fn inspector_stub(&self, command: ui::Command) {
-        testlog::event!("stub", { "command": command.name() });
     }
 
     // A marked item (Disable Caches, the User Agent's) toggles its own
@@ -4855,6 +4883,150 @@ impl Browser {
         if self.ui.rows.name_behind(id, url, title, |page| running.contains_key(page)) {
             self.push_pane();
         }
+    }
+}
+```
+
+## The Develop menu
+
+The Develop menu (D289) is in the menus only while Show Develop menu is
+on, and its inspector items apply to a web page only (`ui::Ui::menu_items`,
+D220): never to the launcher, a terminal, a Markdown page, a page's
+source, a grid or an error page, so `act` never runs them there. What
+they act on is the focused page's content view.
+
+**Developer extras.** The engine's inspector is part of a content view
+only while its developer extras are on, and every view is built with them
+off (`tests/no_devtools.rs`). `set_develop` switches them on every
+running web page's view as Show Develop menu turns on, and off as it
+turns off (`wrapper::set_developer_extras`), and `Maker` makes each new
+content view with them as the setting says (`content_view`, a new
+page's included): so while Develop is on, a web page's right-click menu
+has the engine's Inspect Element, and no view of the browser's own ever
+does. It is logged as `developer-extras`, with the setting and the
+number of views switched. An inspector already open stays open as
+Develop turns off, as Safari's does when its Develop menu is hidden.
+
+**Show Web Inspector** and **Show JavaScript Console** open the engine's
+inspector for the page (`inspect`, `wrapper::show_inspector`): on the
+Mac Console opens it at its console (D293); WebKitGTK can't open a chosen
+tab, so on Linux Console opens it as it is (D294).
+
+**Show Page Source** opens the page's source in a new lane (D294,
+Chrome's and Epiphany's form): `ask_source` asks the engine for the
+main resource's bytes (`wrapper::page_source`), which come back as the
+page's `ViewEvent::Source`; `source_read` keeps them, as text, under a
+new address of the run's own (`markdown::source_page`, the first number
+not held), and opens it in a new lane, placed and selected as New
+places one (`open_lane`'s way), titled "Source of" and the page's title
+or, with none, its address. The text is the bytes as the server sent
+them, read as UTF-8 (a bad byte shows as U+FFFD), not the page as its
+scripts have changed it. It is logged as `page-source`, with the new
+address, the bytes' length and the text's first 256 characters (read
+only where the test log is on). A page with no main resource opens
+nothing, logged as `page-source` with no address.
+
+The lane is a web page in the navigator, whose address opens nothing
+but its source, and only this run (`markdown::made_this_run`): it isn't
+saved, recorded, starred or reopened, the request policy refuses the
+address to every navigation, and its text is dropped when no page holds
+the address any more (`prune_docs`). `open_source` shows it in the
+Markdown viewer's view (`wrapper::build_markdown_view`), the safest view
+the browser has for text it didn't write: it runs no script, has no
+message bridge, keeps no data and loads nothing but its own page, which
+is the source escaped whole into one `pre` (`markdown::Reach::source`).
+The view is given the content rules as a Markdown page's is, though it
+loads nothing they would judge.
+
+```rust
+struct PageSource {
+    title: String,
+    text: std::sync::Arc<str>,
+}
+
+impl Browser {
+    fn set_develop(&mut self, on: bool) {
+        self.maker.develop.set(on);
+        let mut switched = 0;
+        for running in self.running.values() {
+            if let Running::Page(p) = running {
+                wrapper::set_developer_extras(&p.view, on);
+                switched += 1;
+            }
+        }
+        testlog::event!("developer-extras", { "on": on, "views": switched });
+    }
+
+    fn focused_web_page(&self) -> Option<(String, &PageView)> {
+        let id = self.focused()?;
+        match self.running.get(&id) {
+            Some(Running::Page(p)) => Some((id, p)),
+            _ => None,
+        }
+    }
+
+    fn inspect(&self, console: bool) {
+        let Some((id, p)) = self.focused_web_page() else { return };
+        testlog::event!("inspect", { "entry": id, "console": console });
+        wrapper::show_inspector(&p.view, console);
+    }
+
+    fn ask_source(&self) {
+        let Some((id, p)) = self.focused_web_page() else { return };
+        testlog::event!("page-source-asked", { "entry": id });
+        let to = wrapper::ViewSender::new(&id, p.gen, self.proxy.clone());
+        wrapper::page_source(&p.view, move |bytes| to.send(ViewEvent::Source(bytes)));
+    }
+
+    fn source_read(&mut self, id: &str, bytes: Option<Vec<u8>>) {
+        let Some(bytes) = bytes else {
+            testlog::event!("page-source", { "entry": id, "url": null });
+            return;
+        };
+        let Some(page) = self.ui.rows.page(id) else { return };
+        let name = if page.title.is_empty() { page.url.clone() } else { page.title.clone() };
+        let held = |url: &String| self.sources.contains_key(url) || self.ui.rows.rows().iter().flat_map(|r| &r.pages).any(|p| p.url == *url);
+        let url = (self.sources.len() as u64 + 1..).map(viewer::markdown::source_page).find(|u| !held(u)).expect("a number not taken");
+        let title = format!("Source of {name}");
+        let text: std::sync::Arc<str> = String::from_utf8_lossy(&bytes).into();
+        testlog::event!("page-source", { "entry": id, "url": url, "bytes": bytes.len(), "head": text.chars().take(256).collect::<String>() });
+        self.sources.insert(url.clone(), PageSource { title: title.clone(), text });
+        self.ui.rows.set_tab(ui::Tab::Open);
+        let lane = self.ui.rows.new_launcher();
+        self.ui.rows.fill(&lane, std::slice::from_ref(&url));
+        self.ui.rows.set_title(&lane, &title);
+        self.apply();
+    }
+
+    fn open_source(&mut self, id: &str, gen: u64, to: &wrapper::ViewSender, url: &str) -> bool {
+        let Some(source) = self.sources.get(url) else { return false };
+        let reach = viewer::markdown::Reach::source(&source.title, source.text.clone());
+        let reader = wrapper::MarkdownReader::new();
+        let moved = ui::Refused::MarkdownLink(ui::LinkWhy::Moved);
+        let (view, _serving) = match wrapper::build_markdown_view(&self.container, to, reach.clone(), moved, &reader) {
+            Ok(v) => v,
+            Err(e) => {
+                open_failed(id, "source view failed", e);
+                return false;
+            }
+        };
+        let own = match wrapper::rule_store(&view) {
+            Ok(own) => own,
+            Err(e) => {
+                open_failed(id, "content rules failed to apply", e);
+                return false;
+            }
+        };
+        self.maker.rules.add_to(&own);
+        let store = self.maker.store_for(own, None);
+        self.maker.governing.borrow_mut().insert(id.to_string(), Rc::downgrade(&store));
+        if let Err(e) = wrapper::load_url(&view, reach.page()) {
+            open_failed(id, "source page failed to load", e);
+            return false;
+        }
+        self.running.insert(id.to_string(), Running::Source(SourceView { gen, view, _store: store, _reader: reader }));
+        testlog::event!("entry-opened", { "entry": id, "kind": "source", "url": url });
+        true
     }
 }
 ```
@@ -5483,6 +5655,9 @@ impl Browser {
         if self.ui.settings.shell != was.shell {
             self.push_launchers();
         }
+        if self.ui.settings.develop != was.develop {
+            self.set_develop(self.ui.settings.develop);
+        }
         match self.settings.save(&self.ui.settings) {
             ui::Saved::Unchanged => {}
             ui::Saved::Written => testlog::event!("settings-saved", {}),
@@ -5879,6 +6054,7 @@ impl Browser {
 ## Opening a page's view
 
 `open` starts a page's view, with a new generation, as a web page's, a
+page's source's (one of `sources`, "The Develop menu"), a
 Markdown page's (a web page whose address is a `.md` file's, W4), a
 table's (a web page whose address is a table file's, W6; "A table"), a
 launcher's (D118) or a terminal's, as the page's kind and address say, and makes the `wrapper::ViewSender` every event of the view is
@@ -5903,6 +6079,7 @@ impl Browser {
             None => self.open_launcher(id, gen, &to),
             Some(page) => match page.kind {
                 Kind::Launcher => self.open_launcher(id, gen, &to),
+                Kind::Page if self.sources.contains_key(&page.url) => self.open_source(id, gen, &to, &page.url),
                 Kind::Page if viewer::markdown::is_markdown(&page.url) || self.new_documents.contains(&page.url) => {
                     self.open_markdown(id, gen, &to, &page.url)
                 }
@@ -6077,6 +6254,7 @@ impl Maker {
             }
         };
         wrapper::harden_content_view(&view);
+        wrapper::set_developer_extras(&view, self.develop.get());
         mock_capture(&view);
         if !kept && opener.is_none() {
             watch_store(&view, id);
@@ -6660,6 +6838,8 @@ impl Browser {
         let pages = rows.iter().flat_map(|r| &r.pages);
         let shown: std::collections::HashSet<DocKey> = pages.map(|p| self.page_doc_key(&p.id, &p.url)).collect();
         self.docs.retain(|key, _| shown.contains(key));
+        let held: std::collections::HashSet<&str> = self.ui.rows.rows().iter().flat_map(|r| &r.pages).map(|p| p.url.as_str()).collect();
+        self.sources.retain(|url, _| held.contains(url.as_str()));
     }
 }
 ```
@@ -9442,7 +9622,9 @@ has no history and never shows as loading, and the bar is told it is a
 Markdown page (`markdown`), on whose view find, zoom and printing don't
 act yet (the menus grey them there). A new document ("A new document")
 gives no address: the field is empty, as a new page's is, and the star
-doesn't show. A focused table gives its file's address, the page's in
+doesn't show; nor does a page's source ("The Develop menu"), which has
+no load, nothing to go back or forward to, and none of a web page's
+commands (the menus grey them, as for an address that isn't shown). A focused table gives its file's address, the page's in
 the navigator, and nothing else: it has no load, and nothing to go back
 or forward to (W6). A focused terminal gives
 the folder its shell started in (`viewer::start_folder`), shown from home
@@ -9486,10 +9668,10 @@ impl Browser {
         });
         let page = page.or_else(|| {
             let id = self.focused()?;
-            let url = Some(self.ui.rows.page(&id)?.url.clone()).filter(|u| !viewer::markdown::is_new_document(u)).unwrap_or_default();
+            let url = Some(self.ui.rows.page(&id)?.url.clone()).filter(|u| !viewer::markdown::made_this_run(u)).unwrap_or_default();
             match self.running.get(&id) {
                 Some(Running::Markdown(m)) => Some(ui::BarPage { url, markdown: true, markdown_mode: Some(m.mode), ..ui::BarPage::default() }),
-                Some(Running::Table(_)) => Some(ui::BarPage { url, ..ui::BarPage::default() }),
+                Some(Running::Table(_) | Running::Source(_)) => Some(ui::BarPage { url, ..ui::BarPage::default() }),
                 _ => None,
             }
         });
@@ -11662,6 +11844,12 @@ message goes through. The targets are:
 - `clear`: clears what its message names, `history`, `cookies` (with
   site data) or `cache`, as Clear Browsing Data… does (D180, under "Trust"); any other
   message does nothing.
+- `devtools-probe`: logs whether each view has the engine's developer
+  extras on (`log_devtools`, below), with the message as a label.
+- `command`: the browser's command the message names (`ui::Command`'s
+  name), as its menu item would send it (`command`), so a Develop item
+  with no key can be chosen; it acts only where the item applies, as
+  every Develop command does (`act`).
 
 Any other target does nothing.
 
@@ -11827,8 +12015,64 @@ fn run_script_step(browser: &mut Browser, target: &str, message: serde_json::Val
             _ => {}
         },
         "editor-rects" | "editor-text" => editor_probe(browser, target, &message),
+        "devtools-probe" => log_devtools(browser, message.as_str().unwrap_or("").to_string()),
+        "command" => {
+            if let Some(command) = message.as_str().and_then(ui::Command::from_name) {
+                browser.command(command);
+            }
+        }
         _ => {}
     }
+}
+```
+
+`log_devtools` logs, for every view the browser has, whether the
+engine's developer extras are on (`wrapper::developer_extras`): its own
+views by name (the bar, the pane, the suggestion list, the popup, the
+find bar, the right pane, the Settings window's page, each placeholder
+card and error page) and each page's views by the page's id and kind
+(a Markdown page's preview and editor both).
+
+```rust
+#[cfg(feature = "test-hooks")]
+fn log_devtools(browser: &Browser, label: String) {
+    let mut views: Vec<(String, &str, &WebView)> = vec![
+        ("bar".to_string(), "ours", &browser.bar),
+        ("pane".to_string(), "ours", &browser.pane),
+        ("suggest".to_string(), "ours", &browser.suggest),
+        ("popup".to_string(), "ours", &browser.popup),
+        ("finder".to_string(), "ours", &browser.finder),
+        ("notices".to_string(), "ours", &browser.notices),
+        ("settings".to_string(), "ours", &browser.settings_view),
+    ];
+    for (i, card) in browser.cards.iter().enumerate() {
+        views.push((format!("card {i}"), "ours", &card.view));
+    }
+    for (slot, error) in &browser.refusals {
+        views.push((format!("error {slot}"), "error", &error.view));
+    }
+    for (id, running) in &browser.running {
+        match running {
+            Running::Page(p) => views.push((id.clone(), "page", &p.view)),
+            Running::Markdown(m) => {
+                if let Some(p) = &m.preview {
+                    views.push((id.clone(), "markdown", &p.view));
+                }
+                if let Some(e) = &m.editor {
+                    views.push((id.clone(), "editor", &e.view));
+                }
+            }
+            Running::Source(s) => views.push((id.clone(), "source", &s.view)),
+            Running::Table(t) => views.push((id.clone(), "table", &t.view)),
+            Running::Launcher(l) => views.push((id.clone(), "launcher", &l.view)),
+            Running::Terminal(t) => views.push((id.clone(), "terminal", &t.view)),
+        }
+    }
+    let views: Vec<serde_json::Value> = views
+        .into_iter()
+        .map(|(name, kind, view)| serde_json::json!({ "view": name, "kind": kind, "extras": wrapper::developer_extras(view) }))
+        .collect();
+    testlog::event!("devtools-probe", { "label": label, "views": views });
 }
 ```
 
@@ -12158,6 +12402,7 @@ fn log_focus_probe(browser: &Browser, label: String) {
         let ready = match running {
             Running::Page(p) => !wrapper::current_url(&p.view).is_empty(),
             Running::Markdown(m) => !wrapper::current_url(m.main()).is_empty(),
+            Running::Source(s) => !wrapper::current_url(&s.view).is_empty(),
             Running::Table(t) => t.pending.is_none(),
             Running::Launcher(l) => l.ready,
             Running::Terminal(t) => t.session.is_ready(),

@@ -1646,7 +1646,9 @@ was in one) and the row's place there or in the list. Terminals and
 launchers aren't kept: a terminal's shell can't come back, and a launcher
 holds nothing. Nor is a new document (W5, `markdown::new_document`): its
 text goes with its last page (`main.md`, `prune_docs`), and reopening it
-would show an empty page where the user had written. Only the last `REOPEN_DEPTH` are kept, in memory only, as
+would show an empty page where the user had written; nor a page's source
+(`markdown::source_page`), whose text goes with its page too
+(`markdown::made_this_run` asks for both). Only the last `REOPEN_DEPTH` are kept, in memory only, as
 browsers keep a short list of closed tabs; they are never saved.
 
 ```rust
@@ -1715,7 +1717,7 @@ impl Navigator {
         let row = self.row(s);
         let Some(at) = row.place_of(page) else { return };
         let p = &row.pages[at];
-        if p.kind != Kind::Page || p.url.is_empty() || crate::viewer::markdown::is_new_document(&p.url) {
+        if p.kind != Kind::Page || p.url.is_empty() || crate::viewer::markdown::made_this_run(&p.url) {
             return;
         }
         let kept = ClosedPage { page: p.clone(), row: row.id.clone(), at, section: self.section_id(s), place: s.at };
@@ -2075,7 +2077,8 @@ onto the address field (M5 T12), may
 not be a `file:`, `data:` or `blob:` address (D147): a page mustn't steer
 the user into opening their own files, or content it made, with a typed
 address's standing. Nor may it be a new document's (`mako-new:`, W5),
-which only the browser's New Markdown makes: so a page's link to one
+which only the browser's New Markdown makes, or a page's source's
+(`mako-source:`), which only Show Page Source makes: so a page's link to one
 opened behind (`main.md`, `open_behind`), or dragged (`main.md`,
 `refused_from_page`, which asks of the text as the page gave it, before
 `mako-new:1` could become `http://mako-new:1/`), opens nothing. `page_may_hand` says whether a page may hand the launcher or the bar an
@@ -2084,7 +2087,7 @@ Drops from outside the browser and typed addresses aren't asked.
 
 ```rust
 pub fn page_may_hand(url: &str) -> bool {
-    !["file:", "data:", "blob:", "mako-new:"].iter().any(|s| url.starts_with(s))
+    !["file:", "data:", "blob:", "mako-new:", "mako-source:"].iter().any(|s| url.starts_with(s))
 }
 ```
 
@@ -4522,6 +4525,7 @@ impl crate::viewer::Reason {
             Reason::Credentials => "Refused: address contains a username or password",
             Reason::Script => "Refused: a typed address can't run a script",
             Reason::NewDocument => "Refused: a new document is opened only from New Markdown",
+            Reason::PageSource => "Refused: a page's source is opened only from Show Page Source",
             Reason::PlainHttp => "Refused: plain HTTP is only allowed on your local network",
         }
     }
@@ -5308,8 +5312,9 @@ address is listed once, in the form a favorite stores it when it has one
 (`favorite_address`), at most `limit` rows. The last row is
 `Search Brave for "<query>"` when the query is a search by D215, and it
 counts toward the limit. Empty text suggests nothing. A page with no
-address, or a new document's (`markdown::is_new_document`, whose address
-opens nothing), is never suggested.
+address, or a new document's or a page's source's
+(`markdown::made_this_run`, whose address opens nothing), is never
+suggested.
 
 ```rust
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -5377,7 +5382,7 @@ pub fn suggest(input: &str, history: &History, favorites: &Favorites, open_lanes
 }
 
 fn remember(found: &mut std::collections::HashMap<String, Found>, url: &str, title: &str, at: u64, favorite: bool) {
-    if url.is_empty() || crate::viewer::markdown::is_new_document(url) {
+    if url.is_empty() || crate::viewer::markdown::made_this_run(url) {
         return;
     }
     let url = favorite_address(url).unwrap_or_else(|| url.to_string());
@@ -6344,7 +6349,8 @@ tooltip is its full address (`unloaded_address`; the Human, 2026-12-04:
 the second line is the site's name, as for any page, and the address
 shows on hover). A new document's page (W5, `markdown::new_document`)
 has "Markdown" for its line and no tooltip: its address is the run's
-own, never shown. A page's placeholder card has the same line.
+own, never shown. A page's source (`markdown::source_page`) has "Page
+source", and no tooltip, for the same reason. A page's placeholder card has the same line.
 
 ```rust
 fn pill_title(p: &Page) -> String {
@@ -6355,7 +6361,7 @@ fn pill_title(p: &Page) -> String {
 }
 
 fn unloaded_address(p: &Page, running: bool) -> Option<&str> {
-    let shown = !p.url.is_empty() && !crate::viewer::markdown::is_new_document(&p.url);
+    let shown = !p.url.is_empty() && !crate::viewer::markdown::made_this_run(&p.url);
     (!running && p.kind == Kind::Page && shown).then_some(p.url.as_str())
 }
 
@@ -6366,6 +6372,7 @@ fn pill_detail(p: &Page) -> String {
         Kind::Page => match Url::parse(&p.url) {
             Ok(u) if u.scheme() == "file" => "Local file".to_string(),
             Ok(u) if u.scheme() == crate::viewer::markdown::NEW_DOCUMENT => "Markdown".to_string(),
+            Ok(u) if u.scheme() == crate::viewer::markdown::SOURCE => "Page source".to_string(),
             Ok(u) => u.host_str().map_or_else(|| "Empty".to_string(), str::to_string),
             Err(_) => "Empty".to_string(),
         },
@@ -7303,7 +7310,9 @@ at that address, and a page that isn't a web page never has one, since
 it could never be checked; and each Markdown page with its mode from
 `modes` while its address is the one the mode was set at, Preview
 written as none. A new document's page (W5, `markdown::new_document`)
-is left out, and a row it leaves with no page is too: its address is
+is left out, and so is a page's source (`markdown::source_page`;
+`markdown::made_this_run` asks for both), and a row either leaves with
+no page is too: its address is
 the run's own and opens nothing after it, so it isn't restored (E5: its
 edits are lost at quit), and no file holds such an address. `to_toml_marked` is the same with no modes, and
 `to_toml` with no marks either. The data
@@ -7344,7 +7353,7 @@ impl<'a> WriteRow<'a> {
         let link = |p: &Page| marks.get(&p.id).filter(|(at, _)| *at == p.url && p.kind == Kind::Page).map(|&(_, l)| l);
         let mode = |p: &Page| Some(mode_of(modes, p)).filter(|&m| m != Mode::Preview && markdown_page(p));
         let page = |p: &'a Page| WritePage { id: &p.id, title: &p.title, url: &p.url, kind: p.kind, zoom: p.zoom, link: link(p), mode: mode(p) };
-        let kept = |p: &&Page| !(p.kind == Kind::Page && crate::viewer::markdown::is_new_document(&p.url));
+        let kept = |p: &&Page| !(p.kind == Kind::Page && crate::viewer::markdown::made_this_run(&p.url));
         let pages: Vec<WritePage> = r.pages.iter().filter(kept).map(page).collect();
         (!pages.is_empty()).then_some(WriteRow { id: &r.id, pages })
     }
@@ -11884,8 +11893,9 @@ Page Source, Empty Caches, Disable Caches (a check-mark item), User
 Agent (a submenu of seven, one checked, `UserAgent`: the same list on
 every system) and Open Terminal. The Develop menu's are
 `Command::develop`: in the menus only while Show Develop menu is on
-(`Settings::develop`, under "The menus"). These commands aren't built
-yet: each reaches a stub of main's, which logs and does nothing
+(`Settings::develop`, under "The menus"). The inspector items act on
+the active web page (`main.md`, "The Develop menu"); the others aren't
+built yet: each reaches a stub of main's, which logs and does nothing
 (`main.md`, "The browser's commands").
 
 ```rust

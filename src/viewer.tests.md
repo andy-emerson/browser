@@ -91,6 +91,20 @@ fn a_new_documents_address_is_never_a_navigation() {
 }
 ```
 
+A page's source's address (D294) is made by Show Page Source alone, in
+the same way. This fails if a page or the user can name one into a page.
+
+```rust
+#[test]
+fn a_page_sources_address_is_never_a_navigation() {
+    for t in ["mako-source:1", "MAKO-SOURCE:1", "mako-source:x"] {
+        refuse(t, true, Reason::PageSource);
+        refuse(t, false, Reason::PageSource);
+    }
+    allow("https://mako-source.example/", true);
+}
+```
+
 URLs carrying credentials are refused typed or not, including the lookalike
 form with only a name before the `@`, and on a local host over plain HTTP.
 This fails if the credentials check goes, or is applied to typed addresses
