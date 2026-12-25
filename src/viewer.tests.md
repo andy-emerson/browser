@@ -548,6 +548,43 @@ fn safari_user_agent_is_safaris() {
 }
 ```
 
+The Develop menu's user agents are one table, compiled the same on every
+system (no system names it): Default has no string, so the platform's
+own is used, and each other is well formed: printable ASCII with no
+line break (it goes in a header), `Mozilla/5.0 (`, its own browser's
+words and no other's, and none alike. Safari for Mac is
+`safari_user_agent`'s form. This fails if a string could break a
+request's headers, names the wrong browser, or two choices send the
+same.
+
+```rust
+#[test]
+fn the_develop_menus_user_agents_are_well_formed_and_distinct() {
+    use crate::ui::UserAgent;
+    assert_eq!(agent_string(UserAgent::Default), None);
+    let words = [
+        (UserAgent::SafariMac, "Macintosh", "Version/"),
+        (UserAgent::SafariIphone, "iPhone", "Mobile/"),
+        (UserAgent::SafariIpad, "iPad", "Mobile/"),
+        (UserAgent::Chrome, "Macintosh", "Chrome/"),
+        (UserAgent::Edge, "Macintosh", "Edg/"),
+        (UserAgent::Firefox, "Macintosh", "Firefox/"),
+    ];
+    let mut seen = std::collections::HashSet::new();
+    for (agent, system, browser) in words {
+        let s = agent_string(agent).unwrap_or_else(|| panic!("{agent:?} has a string"));
+        assert!(s.bytes().all(|b| (0x20..0x7f).contains(&b)), "{agent:?}: printable ASCII, no line break");
+        assert!(s.starts_with("Mozilla/5.0 (") && s.contains(system) && s.contains(browser), "{agent:?}: {s}");
+        assert_eq!(s.contains("Edg/"), agent == UserAgent::Edge, "{agent:?}");
+        assert_eq!(s.contains("Firefox/"), agent == UserAgent::Firefox, "{agent:?}");
+        assert_eq!(s.contains("Chrome/"), matches!(agent, UserAgent::Chrome | UserAgent::Edge), "{agent:?}");
+        assert!(seen.insert(s), "{agent:?} is like another");
+    }
+    assert_eq!(agent_string(UserAgent::SafariMac), safari_user_agent("27.0").as_deref());
+    assert_eq!(UserAgent::ALL.iter().filter(|a| agent_string(**a).is_none()).count(), 1, "only Default is the platform's");
+}
+```
+
 ## The terminal: tests
 
 ### The messages

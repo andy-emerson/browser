@@ -4511,13 +4511,13 @@ Close row never comes from Settings, so it still closes a lane.
   and `ask_source`, under "The Develop menu").
   **Empty Caches** and **Disable Caches** act on every store
   (`empty_caches`, `disable_caches`, there too), but Disable Caches on
-  the Mac, where it isn't built (`wrapper::CAN_DISABLE_CACHES`).
+  the Mac, where it isn't built (`wrapper::CAN_DISABLE_CACHES`); the
+  **User Agent**'s seven set the active web page's (`choose_agent`).
 - **New Document** and **Open File…** (D290), and the Develop menu's
-  User Agent's seven and **Open Terminal**, aren't built yet, nor
-  Disable Caches on the Mac: each reaches a stub that logs a `stub` event
-  naming the command and does nothing (`open_terminal_stub`;
-  `caches_stub`; `user_agent_stub`; `new_document_stub` and
-  `open_file_stub`). A Develop
+  **Open Terminal**, aren't built yet, nor Disable Caches on the Mac:
+  each reaches a stub that logs a `stub` event naming the command and
+  does nothing (`open_terminal_stub`; `caches_stub`; `new_document_stub`
+  and `open_file_stub`). A Develop
   command acts only while its item is in the menus and applies
   (`ui::Ui::menu_applies`): never while Show Develop menu is off, and the
   inspector items only on a web page, so their keys do nothing
@@ -4633,7 +4633,7 @@ impl Browser {
             C::EmptyCaches => self.empty_caches(),
             C::DisableCaches if wrapper::CAN_DISABLE_CACHES => self.disable_caches(!self.ui.caches_off),
             C::DisableCaches => self.caches_stub(command),
-            C::UserAgent(agent) => self.user_agent_stub(agent),
+            C::UserAgent(agent) => self.choose_agent(agent),
             C::NewDocument => self.new_document_stub(),
             C::OpenFile => self.open_file_stub(),
         }
@@ -4650,11 +4650,6 @@ impl Browser {
     // is a stub on the Mac only (`wrapper::CAN_DISABLE_CACHES`).
     fn caches_stub(&self, command: ui::Command) {
         testlog::event!("stub", { "command": command.name() });
-        self.show_menus();
-    }
-
-    fn user_agent_stub(&self, agent: ui::UserAgent) {
-        testlog::event!("stub", { "command": ui::Command::UserAgent(agent).name() });
         self.show_menus();
     }
 
@@ -4964,6 +4959,18 @@ view (`wrapper::set_caches_disabled`). Logged as `caches-disabled`, with
 the setting and the views set. On the Mac there is no public way to do
 it, so the item stays a stub there (`wrapper::CAN_DISABLE_CACHES`).
 
+**User Agent** (D295) is per page, until quit, never saved: choosing
+one sets the active web page's (`choose_agent`: the UI's `agents`, by
+page id, which the menus' radio mark shows; Default is kept as no
+entry), gives its view the string (`viewer::agent_string`, Default the
+platform's own; `wrapper::set_user_agent`) and reloads it, as Reload
+does (`user_load`), so the page
+and its requests say it at once. A page's view built again (a trust
+flip ends every web page) is given the page's choice before it loads
+(`open_page`). Every other page, and a new one, a page's new page
+included, is at Default. Logged as `user-agent`, with the page and the
+agent's command name.
+
 ```rust
 struct PageSource {
     title: String,
@@ -5061,6 +5068,19 @@ impl Browser {
             wrapper::set_caches_disabled(view, off);
         }
         testlog::event!("caches-disabled", { "off": off, "views": views.len() });
+        self.show_menus();
+    }
+
+    fn choose_agent(&mut self, agent: ui::UserAgent) {
+        let Some((id, p)) = self.focused_web_page() else { return };
+        wrapper::set_user_agent(&p.view, viewer::agent_string(agent));
+        testlog::event!("user-agent", { "entry": id, "agent": ui::Command::UserAgent(agent).name() });
+        if agent == ui::UserAgent::Default {
+            self.ui.agents.remove(&id);
+        } else {
+            self.ui.agents.insert(id, agent);
+        }
+        self.user_load(WebView::reload);
         self.show_menus();
     }
 
@@ -6248,6 +6268,10 @@ impl Browser {
     fn open_page(&mut self, id: &str, gen: u64, to: &wrapper::ViewSender, url: &str) -> bool {
         let nav = Rc::new(RefCell::new(ViewNavigator::default()));
         let Some((view, store)) = self.maker.content_view(id, to, &nav, None) else { return false };
+        let agent = self.ui.agent(id);
+        if agent != ui::UserAgent::Default {
+            wrapper::set_user_agent(&view, viewer::agent_string(agent));
+        }
         let running = PageView {
             _watch: url_watch(&view, to),
             _full_screen: self.full_screen_watch(&view, id, to),

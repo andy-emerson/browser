@@ -21107,7 +21107,7 @@ def scenario_develop_menu():
     check(f"{label}: the User Agent's row opens its own level: its header and its seven, as tall as its rows", ok, what)
     marks = [((agents or {}).get(f"item-user-agent-{a}") or {}).get("ariachecked") for a in USER_AGENTS]
     roles = {((agents or {}).get(f"item-user-agent-{a}") or {}).get("role") for a in USER_AGENTS}
-    check(f"{label}: ... each a menuitemcheckbox, Default the one checked (nothing changes it yet: not built)",
+    check(f"{label}: ... each a menuitemcheckbox, Default the one checked (none chosen for the page)",
           roles == {"menuitemcheckbox"} and marks == ["true"] + ["false"] * 6, (roles, marks))
     hdr = (agents or {}).get("back") or {}
     check(f"{label}: ... its header goes back from User Agent", hdr.get("label") == "Back from User Agent", hdr)
@@ -21393,6 +21393,97 @@ def scenario_caches():
         check(f"{label}: {mode}: Disable Caches again: unchecked, and caching resumes (the second load has it cached)",
               (g.get("on") or {}).get("off") is False and g.get("on mark") is False and (g.get("back on") or [None, None])[1] == 0,
               (g.get("on"), g.get("on mark"), g.get("back on")))
+
+
+# Two of the Develop menu's user agents, as viewer::agent_string writes them.
+UA_CHROME = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) "
+             "Chrome/158.0.0.0 Safari/537.36")
+UA_FIREFOX = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:161.0) Gecko/20100101 Firefox/161.0"
+
+
+def scenario_user_agent():
+    """The Develop menu's User Agent (D295) on Linux: per page, until quit.
+    Lanes e2 (/ua-page?n=a) and e4 (/ua-page?n=b); each page's script
+    reports its navigator.userAgent (/ua-report). Develop on.
+    1. A: the page is asked for with WebKitGTK's own agent, and sees the
+       same (the control); Default is the mark.
+    2. Chrome, then Firefox, for A (the command step): each reloads A, the
+       server is asked with that agent and the page sees it; the mark is
+       the agent chosen.
+    3. B, selected: asked for, and seeing, WebKitGTK's own; the mark is
+       Default there. Back on A, the mark is Firefox again.
+    4. Default for A: its own again.
+
+    Fails on the code before: the items reach a stub, and nothing changes
+    what a page is sent or sees."""
+    label = "user-agent"
+    reset_server_log()
+    from urllib.parse import parse_qs, urlsplit
+    b = T6_BASE
+    data = WORK / f"user-agent-{time.time_ns()}"
+    write_rows(data, [("e2", ("e1", f"{b}/ua-page?n=a", "page"), None), ("e4", ("e3", f"{b}/ua-page?n=b", "page"), None)])
+    seen = {}
+
+    def report(name, after):
+        """The header the page was asked with and the agent it saw, for
+        the next load of page `name` at or after `after`."""
+        got = wait_until(lambda: next((e for e in server_log() if e["t"] >= after
+                                       and e["path"].startswith(f"/ua-report?n={name}&")), None),
+                         f"page {name}'s report", alive=CURRENT.get("proc"))
+        asked = [e for e in server_log() if e["t"] >= after and e["path"] == f"/ua-page?n={name}"]
+        seen_ua = got and parse_qs(urlsplit(got["path"]).query).get("ua", [None])[0]
+        return (asked[0]["ua"] if asked else None, seen_ua)
+
+    def mark():
+        last = [e for e in events(CURRENT.get("log")) if e["event"] == "menus"][-1:]
+        return [i["command"] for e in last for i in e["detail"]["items"]
+                if i["command"].startswith("user-agent-") and i.get("checked")]
+
+    def choose(st, agent):
+        t = st.send("command", f"user-agent-{agent}")
+        e = logged(lambda e: e["event"] == "user-agent" and e["detail"]["agent"] == f"user-agent-{agent}", agent, after=t)
+        return e and (report("a", t), mark())
+
+    def drive(st):
+        if not (bar_ready() and settings_step(st, {"type": "develop", "on": True})):
+            return
+        t = time.time()
+        if not handled(st, "pane", {"type": "select", "row": "e2"}):
+            return
+        seen["a default"] = report("a", t)
+        logged(lambda e: e["event"] == "menus", "the menus on A", after=t)
+        seen["a default mark"] = mark()
+        seen["chrome"] = choose(st, "chrome")
+        seen["firefox"] = choose(st, "firefox")
+        t = time.time()
+        if not handled(st, "pane", {"type": "select", "row": "e4"}):
+            return
+        seen["b"] = report("b", t)
+        seen["b mark"] = mark()
+        t = time.time()
+        if not (handled(st, "pane", {"type": "select", "row": "e2"})
+                and logged(lambda e: e["event"] == "menus", "the menus on A again", after=t)):
+            return
+        seen["a again mark"] = mark()
+        seen["default"] = choose(st, "default")
+        seen["end"] = True
+
+    steps_run(None, drive, data_dir=data)
+    check(f"{label}: control: every step was reached", seen.get("end") is True, sorted(seen))
+    own = (seen.get("a default") or (None, None))[0]
+    check(f"{label}: control: A is asked for with WebKitGTK's own agent and sees it; Default is checked",
+          bool(own) and "Firefox/" not in own and "Chrome/" not in own and seen.get("a default") == (own, own)
+          and seen.get("a default mark") == ["user-agent-default"], (seen.get("a default"), seen.get("a default mark")))
+    for agent, want in (("chrome", UA_CHROME), ("firefox", UA_FIREFOX)):
+        got = seen.get(agent) or ((None, None), None)
+        check(f"{label}: {agent}: A reloads, asked for with it and seeing it, and it is the one checked",
+              got[0] == (want, want) and got[1] == [f"user-agent-{agent}"], got)
+    check(f"{label}: B, another page, stays at Default: asked with, and seeing, the browser's own; Default checked there",
+          seen.get("b") == (own, own) and seen.get("b mark") == ["user-agent-default"], (seen.get("b"), seen.get("b mark")))
+    check(f"{label}: back on A, its choice is the one checked", seen.get("a again mark") == ["user-agent-firefox"],
+          seen.get("a again mark"))
+    got = seen.get("default") or ((None, None), None)
+    check(f"{label}: Default for A: its own agent again", got[0] == (own, own) and got[1] == ["user-agent-default"], got)
 
 
 def scenario_menu_markdown():
@@ -47683,6 +47774,7 @@ SCENARIOS = {
     "develop-menu": scenario_develop_menu,
     "inspector": scenario_inspector,
     "caches": scenario_caches,
+    "user-agent": scenario_user_agent,
     "menu-markdown": scenario_menu_markdown,
     "menu-full-screen": scenario_menu_full_screen,
     "clear-browsing-data": scenario_clear_browsing_data,

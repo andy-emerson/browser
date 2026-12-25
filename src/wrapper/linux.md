@@ -3360,6 +3360,25 @@ pub fn set_caches_disabled(view: &WebView, off: bool) {
 }
 ```
 
+### The user agent
+
+`set_user_agent` sets the view's WebKitSettings `user-agent`, for the
+Develop menu's User Agent (D295): a string of `viewer::agent_string`, or
+`None` for Default, which WebKitGTK takes as its own user agent again.
+The view's settings are its own (above, "Building a content view"), so
+only that page changes; main reloads it. Both the requests' header and
+the page's `navigator.userAgent` follow the setting (the `user-agent`
+scenario).
+
+```rust
+pub fn set_user_agent(view: &WebView, agent: Option<&str>) {
+    use webkit2gtk::SettingsExt;
+    if let Some(settings) = WebViewExt::settings(&view.webview()) {
+        settings.set_user_agent(agent);
+    }
+}
+```
+
 ## A page closing its window
 
 A page goes when its window goes, however it closes (D113). WebKit decides

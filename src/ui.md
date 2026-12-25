@@ -5639,6 +5639,7 @@ pub struct Ui {
     suggest: Option<Suggesting>,
     as_table: std::collections::HashMap<String, (String, JsonView)>,
     pub caches_off: bool,
+    pub agents: std::collections::HashMap<String, UserAgent>,
 }
 
 impl Ui {
@@ -5674,6 +5675,7 @@ impl Ui {
             suggest: None,
             as_table: std::collections::HashMap::new(),
             caches_off: false,
+            agents: std::collections::HashMap::new(),
         }
     }
 
@@ -11895,9 +11897,10 @@ Page Source, Empty Caches, Disable Caches (a check-mark item), User
 Agent (a submenu of seven, one checked, `UserAgent`: the same list on
 every system) and Open Terminal. The Develop menu's are
 `Command::develop`: in the menus only while Show Develop menu is on
-(`Settings::develop`, under "The menus"). The inspector items act on
-the active web page (`main.md`, "The Develop menu"); the others aren't
-built yet: each reaches a stub of main's, which logs and does nothing
+(`Settings::develop`, under "The menus"). The inspector items, the
+caches' and the User Agent's act as `main.md`'s "The Develop menu" says;
+Open Terminal, New Document and Open File… aren't built yet, nor
+Disable Caches on the Mac: each reaches a stub of main's, which logs and does nothing
 (`main.md`, "The browser's commands").
 
 ```rust
@@ -12991,8 +12994,18 @@ check mark while caches are off, and the User Agent's seven, the one
 in use checked, as Safari marks them. Disable Caches is checked while
 `caches_off` says caches are off, which main keeps (D295: for the whole
 browser, until quit, never saved; `main.md`, "The Develop menu"). The
-User Agent isn't built yet, so nothing changes it: Default is the one
-checked.
+User Agent checked is the active page's (`agent`, from `agents`, which
+main keeps by page id: per page, until quit, never saved, D295); a page
+none was chosen for, and every page that isn't a web page, is at
+Default.
+
+```rust
+impl Ui {
+    pub fn agent(&self, page: &str) -> UserAgent {
+        self.agents.get(page).copied().unwrap_or(UserAgent::Default)
+    }
+}
+```
 
 `menu_applies` says whether a command's item is in this system's menus
 (`top_items` included) and applies now: what main asks before
@@ -13087,7 +13100,7 @@ impl Ui {
                 let title = if command == Command::Quit && system == System::Mac { "Quit Mako" } else { self.title(command) };
                 let checked = match command {
                     Command::DisableCaches => Some(self.caches_off),
-                    Command::UserAgent(agent) => Some(agent == UserAgent::Default),
+                    Command::UserAgent(agent) => Some(agent == focused.map_or(UserAgent::Default, |p| self.agent(&p.id))),
                     _ => None,
                 };
                 MenuItemState { command, title, kind, enabled, second_key: second, checked }

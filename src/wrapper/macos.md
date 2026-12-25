@@ -2846,6 +2846,24 @@ pub fn clear_view_caches(view: &WebView, done: impl FnOnce(Result<(), String>) +
 pub fn set_caches_disabled(_view: &WebView, _off: bool) {}
 ```
 
+### The user agent
+
+`set_user_agent` sets the view's `customUserAgent` (public, macOS 10.11),
+for the Develop menu's User Agent (D295): a string of
+`viewer::agent_string`, or for Default the browser's own, D209's Safari
+agent (`user_agent`, under "The container"), or WKWebView's own where
+there is none (`nil`). It is the property wry sets for every view
+(`with_user_agent`), so it is the view's only, and main reloads the page.
+Unchecked on a Mac.
+
+```rust
+pub fn set_user_agent(view: &WebView, agent: Option<&str>) {
+    let webview: Retained<WKWebView> = Retained::into_super(view.webview());
+    let agent = agent.map(str::to_string).or_else(user_agent);
+    unsafe { webview.setCustomUserAgent(agent.map(|a| NSString::from_str(&a)).as_deref()) };
+}
+```
+
 ## A page closing its window
 
 A page goes when its window goes (D113), as on Linux. WKWebView tells its

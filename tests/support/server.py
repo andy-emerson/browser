@@ -2500,6 +2500,21 @@ def make_handler(port):
             # /cache-page?n=<name> is a page holding /cached-res, an image the
             # browser may keep for a day (Cache-Control), so whether the
             # browser asked for it again shows whether its cache held it.
+            # The Develop menu's User Agent (D295): /ua-page?n=<name> is a page
+            # whose script asks for /ua-report?n=<name>&ua=<its
+            # navigator.userAgent>, so the log holds both the header the page
+            # was asked with and what the page itself sees.
+            if path == "/ua-page":
+                from urllib.parse import parse_qs, urlsplit
+                name = parse_qs(urlsplit(self.path).query).get("n", [""])[0]
+                safe = "".join(c for c in name if c.isalnum() or c in "-_")
+                body = (f"<!doctype html><title>ua {safe}</title><script>new Image().src = '/ua-report?n={safe}&ua=' + "
+                        "encodeURIComponent(navigator.userAgent);</script>ua")
+                self._send(200, "text/html", body.encode(), {"Cache-Control": "no-store"})
+                return
+            if path == "/ua-report":
+                self._send(200, "text/plain", b"ok", {"Cache-Control": "no-store"})
+                return
             if path in ("/cookie-named", "/hist", "/hist-frame", "/cache-page", "/cached-res"):
                 from urllib.parse import parse_qs, urlsplit
                 name = parse_qs(urlsplit(self.path).query).get("n", [""])[0]

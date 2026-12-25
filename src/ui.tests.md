@@ -12552,6 +12552,14 @@ fn the_develop_menus_items_follow_the_setting_and_the_viewer() {
         assert_eq!(mark, Some(true), "{system:?}: Disable Caches' mark is the state's");
     }
     ui.caches_off = false;
+    let page = ui.rows.focused_page().map(|p| p.id.clone()).expect("a web page focused");
+    ui.agents.insert(page.clone(), super::UserAgent::Edge);
+    ui.agents.insert("e999".into(), super::UserAgent::Firefox);
+    for system in [System::Linux, System::Mac] {
+        let marked: Vec<Command> = ui.menu_items(system).into_iter().filter(|i| i.checked == Some(true)).map(|i| i.command).collect();
+        assert_eq!(marked, [UserAgent(super::UserAgent::Edge)], "{system:?}: the active page's agent is the one checked");
+    }
+    ui.agents.clear();
     assert!(ui.open_submenu(Some(USER_AGENT_MENU)), "the User Agent opens as a level of its own");
     assert_eq!(ui.menu_height(), menu_box_height(1 + 7, 0));
     assert!(ui.open_submenu(Some("Develop")) && ui.menu_height() == menu_box_height(1 + 3 + 2 + 1 + 1, 3), "back in Develop");

@@ -502,6 +502,47 @@ pub fn safari_user_agent(version: &str) -> Option<String> {
 }
 ```
 
+### The Develop menu's user agents
+
+The Develop menu's User Agent (D289, D295) lets a developer see a site
+as it serves another browser: the same seven on every system, as
+Safari's Develop menu offers them. Default is the browser's own (D209's
+Safari agent on macOS, WebKitGTK's own on Linux), so it has no string
+here (`None`), and the platform gives it back. Each other is the string
+that browser sends, one table for both systems, written for a Mac as
+Safari's own list writes them: a page that asks for "Chrome" is told
+Chrome on a Mac, on either system. The versions are the stable releases
+of December 2026 (Safari 27, Chrome and Edge 158, Firefox 161), from
+public lists of current user agents, not read from the browsers
+themselves; the system parts are each browser's frozen ones (Safari's
+`Intel Mac OS X 10_15_7` and `605.1.15`, iOS's `18_6` since iOS 26,
+Firefox's `10.15`). They will age: a newer release is a new string here.
+
+```rust
+pub fn agent_string(agent: crate::ui::UserAgent) -> Option<&'static str> {
+    use crate::ui::UserAgent;
+    Some(match agent {
+        UserAgent::Default => return None,
+        UserAgent::SafariMac => {
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Safari/605.1.15"
+        }
+        UserAgent::SafariIphone => {
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Mobile/15E148 Safari/604.1"
+        }
+        UserAgent::SafariIpad => {
+            "Mozilla/5.0 (iPad; CPU OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Mobile/15E148 Safari/604.1"
+        }
+        UserAgent::Chrome => {
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"
+        }
+        UserAgent::Edge => {
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0"
+        }
+        UserAgent::Firefox => "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:161.0) Gecko/20100101 Firefox/161.0",
+    })
+}
+```
+
 ## The terminal
 
 A terminal entry runs a real shell (D11), and two things stand between it
